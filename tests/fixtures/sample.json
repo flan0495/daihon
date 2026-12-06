@@ -1,0 +1,58 @@
+{
+ "front": {
+  "id": "sample01",
+  "title": "見本：夜の海の光",
+  "format": "short",
+  "spec": "specs/sample01.json",
+  "stage": "推敲",
+  "tempo": "1.12"
+ },
+ "blocks": [
+  {
+   "id": "h1a2",
+   "kind": "heading",
+   "level": 2,
+   "text": "はじめに"
+  },
+  {
+   "id": "d3b4",
+   "kind": "direction",
+   "text": "暗転から、低い音"
+  },
+  {
+   "id": "k5c6",
+   "kind": "line",
+   "text": "夜の海に、光がひとつ。",
+   "cap": "夜の海に\n【光がひとつ】"
+  },
+  {
+   "id": "k7d8",
+   "kind": "line",
+   "text": "",
+   "cap": "【問題の映像】"
+  },
+  {
+   "id": "n9e2",
+   "kind": "note",
+   "text": "ここで少し間を置く"
+  },
+  {
+   "id": "h2f3",
+   "kind": "heading",
+   "level": 3,
+   "text": "二つ目の記録"
+  },
+  {
+   "id": "k4g5",
+   "kind": "line",
+   "text": "誰が撮ったのか、わかっていません。",
+   "cap": ""
+  },
+  {
+   "id": "k6h7",
+   "kind": "line",
+   "text": "それでも、光は消えなかった。",
+   "cap": null
+  }
+ ]
+}

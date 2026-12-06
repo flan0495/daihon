@@ -1,0 +1,12 @@
+{
+  "name": "daihon",
+  "version": "1.0.0",
+  "private": true,
+  "description": "動画の台本を、どの端末からでも直し、AI（Claude Code・Codex など）と GitHub のファイルで受け渡しするための画面",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/unit/*.test.js",
+    "e2e": "node tests/e2e/run.mjs",
+    "serve": "python3 -m http.server 8080"
+  }
+}
