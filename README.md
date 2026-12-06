@@ -65,7 +65,7 @@ stage: 推敲
 1. この画面を開く（GitHub Pages の URL）
 2. GitHub で鍵を作る：右上のアイコン →「Settings」→「Developer settings」→「Personal access tokens」→「Fine-grained tokens」→「Generate new token」
    - Repository access：「Only select repositories」で、台本のリポジトリだけ
-   - Permissions：「Contents」を「Read and write」
+   - Permissions：「Contents」を「Read and write」（「Add permissions」ボタンがある画面なら、それで「Contents」を選ぶ）
 3. 画面の設定に「持ち主/リポジトリ名」と鍵を入れて「つないでみる」
 4. スマホ・iPad は、共有ボタンから「ホーム画面に追加」
 
