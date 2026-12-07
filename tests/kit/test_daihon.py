@@ -38,6 +38,21 @@ class Format(unittest.TestCase):
         self.assertEqual(len(set(ids)), 3)
         self.assertEqual(ids[0], "aaaa")
 
+    def test_speaker(self):
+        d = daihon.parse("見てたの!? ^a111\n字幕：見てたの!?\n話者：識\nうん。 ^b111")
+        self.assertEqual(d["blocks"][0]["speaker"], "識")  # 字幕の後ろに書いてもよい
+        self.assertEqual(d["blocks"][0]["text"], "見てたの!?")  # 話者は読む文に入らない
+        self.assertNotIn("speaker", d["blocks"][1])
+        d = daihon.parse("見てたの!? ^a111\n話者：識\n字幕：見てたの!?")
+        self.assertEqual(daihon.serialize(d), "見てたの!? ^a111\n話者：識\n字幕：見てたの!?\n")
+        self.assertEqual(daihon.parse("## 見出し ^h111\n話者：識")["warnings"][0], "2行目：話者の前にセリフがない（メモとして残した）")
+
+    def test_check_speaker(self):
+        d = daihon.parse("---\nspeakers: カセツ, 識\n---\nカセツ：見てたの!? ^a111\nうん。 ^b111\n話者：ナレ")
+        _, warns = daihon.check(d, [])
+        self.assertTrue(any("「カセツ：」で始まっている" in w for w in warns))
+        self.assertTrue(any("話者「ナレ」は speakers" in w for w in warns))
+
     def test_check(self):
         d = daihon.parse("一つ目はわかっていません。 ^a111\n二つ目もわかっていません。 ^b111\n三つ目もわかっていません。 ^c111\nいかがでしたか。 ^d111\nX ^d111")
         errors, warns = daihon.check(d, ["いかがでした"])
@@ -118,7 +133,8 @@ class Commands(unittest.TestCase):
         code, out = self.run_cmd("lines", "sample01")
         d = json.loads(out)
         lines = [b for b in d["blocks"] if b["kind"] == "line"]
-        self.assertEqual(lines[0], {"line": "k5c6", "kind": "line", "section": "はじめに", "say": "夜の海に、光がひとつ。", "cap": "夜の海に\n【光がひとつ】"})
+        self.assertEqual(lines[0], {"line": "k5c6", "kind": "line", "section": "はじめに", "say": "夜の海に、光がひとつ。", "cap": "夜の海に\n【光がひとつ】", "speaker": ""})
+        self.assertEqual(lines[2]["speaker"], "記録係")
         self.assertEqual(lines[2]["cap"], "")
         self.assertEqual(lines[3]["cap"], "それでも、光は消えなかった。")
         tl = os.path.join(self.root, "tl.json")

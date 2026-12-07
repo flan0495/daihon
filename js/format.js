@@ -17,7 +17,7 @@ const ID_CHARS = 'abcdefghijkmnpqrstuvwxyz23456789'; // 見間違えやすい l�
  *   見出し {id, kind:'heading', level, text}
  *   演出   {id, kind:'direction', text}
  *   メモ   {id, kind:'note', text}
- *   セリフ {id, kind:'line', text（無音なら ''）, cap（null=セリフと同じ／''=字幕なし／文字列）}
+ *   セリフ {id, kind:'line', text（無音なら ''）, cap（null=セリフと同じ／''=字幕なし／文字列）, speaker?（話者。あるときだけ）}
  */
 export function parse(text) {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
@@ -40,6 +40,18 @@ export function parse(text) {
   for (let n = start; n < lines.length; n++) {
     let raw = lines[n].trim();
     if (!raw) continue;
+    if (raw.startsWith('話者：') || raw.startsWith('話者:')) {
+      const val = raw.slice(3).trim();
+      const prev = blocks[blocks.length - 1];
+      if (prev && prev.kind === 'line') {
+        if (val) prev.speaker = val;
+        else delete prev.speaker;
+      } else {
+        warnings.push(`${n + 1}行目：話者の前にセリフがない（メモとして残した）`);
+        blocks.push({ id: '', kind: 'note', text: raw });
+      }
+      continue;
+    }
     if (raw.startsWith('字幕：') || raw.startsWith('字幕:')) {
       const val = raw.slice(3).trim();
       const prev = blocks[blocks.length - 1];
@@ -83,6 +95,7 @@ export function blockLines(b, withId = true) {
     case 'note': return [MARK.note + b.text + tail];
     default: {
       const out = [(b.text || MARK.silent) + tail];
+      if (b.speaker) out.push('話者：' + b.speaker);
       if (b.cap !== null && b.cap !== undefined) out.push('字幕：' + (b.cap === '' ? CAP_NONE : b.cap.replace(/\n/g, '／')));
       return out;
     }
@@ -147,7 +160,7 @@ export function missingIds(doc) {
 }
 
 export function cloneBlock(b) {
-  return b.kind === 'line' ? { id: b.id, kind: b.kind, text: b.text, cap: b.cap ?? null }
+  return b.kind === 'line' ? { id: b.id, kind: b.kind, text: b.text, cap: b.cap ?? null, ...(b.speaker ? { speaker: b.speaker } : {}) }
     : b.kind === 'heading' ? { id: b.id, kind: b.kind, level: b.level, text: b.text }
       : { id: b.id, kind: b.kind, text: b.text };
 }

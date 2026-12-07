@@ -92,6 +92,32 @@ export class GitHub {
     return { head, files, truncated: !!tree.truncated };
   }
 
+  contentsPath(path, ref) {
+    return `${this.base}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(ref)}`;
+  }
+
+  /** 1つのファイルの blob の sha（なければ null）。一覧が途中までのときに使う。 */
+  async fileSha(path, ref) {
+    try {
+      const d = await this.req('GET', this.contentsPath(path, ref));
+      return d && !Array.isArray(d) && d.type === 'file' ? d.sha : null;
+    } catch (e) {
+      if (e instanceof GitHubError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
+  /** 1つのフォルダの中身 [{path, sha, type}]（なければ []）。 */
+  async dir(path, ref) {
+    try {
+      const d = await this.req('GET', this.contentsPath(path, ref));
+      return Array.isArray(d) ? d.map((e) => ({ path: e.path, sha: e.sha, type: e.type })) : [];
+    } catch (e) {
+      if (e instanceof GitHubError && e.status === 404) return [];
+      throw e;
+    }
+  }
+
   async blob(sha) {
     const hit = this.cache && this.cache.get(sha);
     if (hit !== null && hit !== undefined) return hit;

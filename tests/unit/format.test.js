@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  assignIds, fragment, missingIds, newId, parse, parseFragment, sameBlock, serialize, shownCaption,
+  assignIds, cloneBlock, fragment, missingIds, newId, parse, parseFragment, sameBlock, serialize, shownCaption,
 } from '../../js/format.js';
 
 const fix = (name) => readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8');
@@ -84,4 +84,15 @@ test('新しい番号は見間違えやすい字を使わず、重ならない',
 test('同じかどうかは番号を見ない', () => {
   assert.ok(sameBlock({ id: 'a', kind: 'line', text: 'X', cap: null }, { id: 'b', kind: 'line', text: 'X', cap: null }));
   assert.ok(!sameBlock({ id: 'a', kind: 'line', text: 'X', cap: null }, { id: 'a', kind: 'line', text: 'X', cap: '' }));
+});
+
+test('話者（話者：…）は、読む文に入れず、すぐ上のセリフに付ける', () => {
+  const d = parse('見てたの!? ^a111\n字幕：見てたの!?\n話者：識\nうん。 ^b111\n## 見出し ^h111\n話者：カセツ');
+  assert.equal(d.blocks[0].speaker, '識');
+  assert.equal(d.blocks[0].text, '見てたの!?');
+  assert.equal('speaker' in d.blocks[1], false);
+  assert.equal(d.warnings[0], '6行目：話者の前にセリフがない（メモとして残した）');
+  assert.equal(serialize(parse('見てたの!? ^a111\n字幕：（なし）\n話者：識')), '見てたの!? ^a111\n話者：識\n字幕：（なし）\n');
+  assert.equal(cloneBlock(d.blocks[0]).speaker, '識');
+  assert.equal(sameBlock(d.blocks[0], { ...d.blocks[0], speaker: 'カセツ' }), false);
 });

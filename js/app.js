@@ -17,7 +17,7 @@ import * as store from './store.js';
 
 const APP = document.getElementById('app');
 const TAGS = ['言い回し', '構成', '演出', '字幕', '事実', 'その他'];
-const S = { settings: store.loadSettings(), ghs: new Map(), snaps: new Map(), confs: new Map(), branchesBy: new Map(), ctx: null, script: null };
+const S = { settings: store.loadSettings(), ghs: new Map(), snaps: new Map(), confs: new Map(), infos: new Map(), branchesBy: new Map(), ctx: null, script: null };
 
 // リポジトリの中の設定（台本のフォルダなど）。なければ、前からの形（scripts/・voice/）
 const CONF_FILE = 'daihon.json';
@@ -129,8 +129,28 @@ function gh(c = S.ctx) {
   return g;
 }
 
+/**
+ * ファイルの blob の sha（なければ null）。
+ * ファイルがとても多いリポジトリでは、GitHub は一覧を途中までしか返さない（truncated）。
+ * そのときは一覧にないファイルを「ない」と決めつけず、1つずつ確かめる（あるファイルを新しい中身で上書きしないため）。
+ */
+async function lookup(snap, path, c = S.ctx) {
+  if (snap.files.has(path)) return snap.files.get(path);
+  if (!snap.truncated) return null;
+  if (!snap.missing) snap.missing = new Set();
+  if (snap.missing.has(path)) return null;
+  const sha = await gh(c).fileSha(path, snap.head);
+  if (sha) snap.files.set(path, sha);
+  else snap.missing.add(path);
+  return sha;
+}
+
+async function hasFile(snap, path, c = S.ctx) {
+  return !!(await lookup(snap, path, c));
+}
+
 async function readFile(snap, path, c = S.ctx) {
-  const sha = snap.files.get(path);
+  const sha = await lookup(snap, path, c);
   return sha ? gh(c).blob(sha) : null;
 }
 
@@ -244,7 +264,8 @@ function showSettings() {
       const info = await new GitHub({ token: tk, owner, repo }).repoInfo();
       work.repos.push({ ...store.REPO_DEFAULTS, repo: info.full_name || name, branch: info.default_branch });
       addInput.value = '';
-      status.textContent = `「${info.full_name || name}」を足しました。最後に「保存」を押してください。`;
+      status.textContent = `「${info.full_name || name}」を足しました。最後に「保存」を押してください。`
+        + (info.private === false ? '　※ このリポジトリは公開されています。ここに置く台本は誰でも読めます。' : '');
       drawList();
     } catch (e) {
       status.textContent = `「${name}」：${errorText(e)}`;
@@ -343,6 +364,8 @@ async function fillRepo(c, sec) {
     h('div', { class: 'spacer' }),
     btn('＋ 新しい台本', () => newScriptDialog(c), 'chip'));
   try {
+    if (!S.infos.has(c.repo)) S.infos.set(c.repo, await gh(c).repoInfo().catch(() => null));
+    if (isPublic(c)) head.querySelector('h2').after(h('span', { class: 'badge warn', title: 'このリポジトリは誰でも読めます' }, '公開'));
     let snap = S.snaps.get(c.repo);
     if (!snap) {
       snap = await gh(c).snapshot(branch(c));
@@ -350,6 +373,11 @@ async function fillRepo(c, sec) {
     }
     await loadConf(c, snap);
     const dir = folder(c) + '/';
+    if (snap.truncated && !snap.listed) {
+      // 一覧が途中まで：台本のフォルダだけ、あらためて一覧をもらう
+      for (const e of await gh(c).dir(folder(c), snap.head)) if (e.type === 'file') snap.files.set(e.path, e.sha);
+      snap.listed = true;
+    }
     const mdPaths = [...snap.files.keys()].filter((p) => p.startsWith(dir) && p.endsWith('.md')
       && !p.slice(dir.length).includes('/') && !/readme\.md$/i.test(p));
     const items = await mapLimit(mdPaths, 6, async (p) => {
@@ -383,11 +411,17 @@ async function fillRepo(c, sec) {
     fill(sec, head,
       items.length ? h('div', { class: 'script-list' }, cards)
         : emptyRepo(c, sec, snap, dir),
-      snap.truncated ? h('p', { class: 'hint' }, 'ファイルが多すぎて、一部しか読めていません。') : null);
+      null);
     checkNewBranches(c, sec);
   } catch (e) {
     fill(sec, head, h('p', { class: 'error' }, errorText(e)), btn('もう一度', () => { S.snaps.delete(c.repo); fillRepo(c, sec); }));
   }
+}
+
+/** GitHub で「公開」のリポジトリ（台本を置くと誰でも読める）。 */
+function isPublic(c) {
+  const info = S.infos.get(c.repo);
+  return !!info && info.private === false;
 }
 
 /** 台本がまだないリポジトリ：道具を入れるボタンと、AI への頼み方。 */
@@ -446,7 +480,8 @@ function installKitDialog(c, sec) {
       let added = null;
       for (let attempt = 0; attempt < 3 && added === null; attempt++) {
         const snap = await gh(c).snapshot(branch(c));
-        const add = files.filter((f) => !snap.files.has(f.path)); // すでにあるファイルは変えない
+        const add = [];
+        for (const f of files) if (!(await hasFile(snap, f.path, c))) add.push(f); // すでにあるファイルは変えない
         if (!add.length) {
           added = 0;
           break;
@@ -473,6 +508,7 @@ function installKitDialog(c, sec) {
     h('p', {}, `「${c.repo}」の枝「${branch(c)}」に、次のファイルを足します。すでにあるファイルは変えません。`),
     h('ul', { class: 'kit-files' }, KIT.map(([, to]) => h('li', {}, h('code', {}, to)))),
     h('p', { class: 'hint' }, '台本は daihon/scripts/ に置きます。ほかのファイル（動画を作る道具など）には触りません。'),
+    isPublic(c) ? h('p', { class: 'error' }, 'このリポジトリは公開されています。ここに置く台本・メモは、誰でも読めます。まだ出していない動画の台本は、非公開のリポジトリに置いてください。') : null,
     status,
     h('div', { class: 'row' }, go, btn('やめる', close, 'ghost')));
   document.body.append(dlg);
@@ -546,7 +582,7 @@ function newScriptDialog(c) {
           const snap = await gh(c).snapshot(branch(c));
           await loadConf(c, snap);
           const path = `${folder(c)}/${v}.md`;
-          if (snap.files.has(path)) return (status.textContent = 'その番号の台本はもうあります。');
+          if (await hasFile(snap, path, c)) return (status.textContent = 'その番号の台本はもうあります。');
           const used = new Set();
           const doc = {
             front: { id: v, title: title.value.trim() || v, format: fmt.value, stage: '構成', tempo: fmt.value === 'short' ? '1.12' : '1' },
@@ -813,6 +849,7 @@ function blockEl(b, A) {
   else if (b.kind === 'note') content = h('div', { class: 'note' }, h('span', { class: 'tag' }, 'メモ'), b.text);
   else {
     content = h('div', {},
+      b.speaker ? h('div', { class: 'speaker' }, b.speaker) : null,
       b.text ? ngTextEl(b.text, A.matchers) : h('div', { class: 'say silent' }, '（ナレーションなし）'),
       shownCaption(b) ? captionEl(shownCaption(b)) : (b.text ? h('div', { class: 'nocap' }, '字幕なし') : null));
   }
@@ -841,7 +878,8 @@ function readEditor() {
   if (kind === 'line') {
     const mode = el.querySelector('[name=capmode]').value;
     const cap = mode === 'same' ? null : mode === 'none' ? '' : el.querySelector('[name=cap]').value.replace(/／/g, '\n').replace(/\n+$/, '');
-    return { id, kind, text: el.querySelector('[name=say]').value.replace(/\s*\n\s*/g, '').trim(), cap: mode === 'custom' && !cap ? '' : cap };
+    const speaker = el.querySelector('[name=speaker]').value.replace(/\s+/g, ' ').trim();
+    return { id, kind, text: el.querySelector('[name=say]').value.replace(/\s*\n\s*/g, '').trim(), cap: mode === 'custom' && !cap ? '' : cap, ...(speaker ? { speaker } : {}) };
   }
   return { id, kind, text: el.querySelector('[name=text]').value.replace(/\s*\n\s*/g, ' ').trim() };
 }
@@ -894,6 +932,9 @@ function editorEl(b) {
   } else if (b.kind === 'line') {
     const mode = b.cap === null || b.cap === undefined ? 'same' : b.cap === '' ? 'none' : 'custom';
     fields.push(
+      h('label', {}, '話者（空ならナレーション）'),
+      h('input', { name: 'speaker', value: b.speaker || '', list: 'speakers', placeholder: speakersOf(sc.doc).join('・') || '例：カセツ', autocomplete: 'off' }),
+      h('datalist', { id: 'speakers' }, speakersOf(sc.doc).map((s) => h('option', { value: s }))),
       h('label', {}, 'セリフ（読ませる文。空なら無音）'),
       h('textarea', { name: 'say', rows: 2, oninput: updatePreview, value: b.text }),
       info,
@@ -929,6 +970,12 @@ function editorEl(b) {
       btn('消す', () => deleteBlock(b.id), 'danger')));
   queueMicrotask(updatePreview);
   return el;
+}
+
+/** 話者の候補：front matter の speakers（「カセツ, 識」）と、台本で使っている話者。 */
+function speakersOf(doc) {
+  const listed = String(doc.front.speakers || '').split(/[,、，]/).map((s) => s.trim()).filter(Boolean);
+  return [...new Set([...listed, ...doc.blocks.filter((b) => b.speaker).map((b) => b.speaker)])];
 }
 
 function rerenderEditor(nb) {
@@ -1408,7 +1455,7 @@ async function save() {
       const files = [];
       const md = serialize(doc);
       if (md !== latestMd) files.push({ path: p.md, content: md });
-      const notesText = notes.items.length || snap.files.has(p.notes) ? serializeNotes(notes) : '';
+      const notesText = notes.items.length || (await hasFile(snap, p.notes, sc.ctx)) ? serializeNotes(notes) : '';
       if (notesText && notesText !== latestNotes) files.push({ path: p.notes, content: notesText });
       const logs = [...editLog(ops, sc.id, at), ...sc.logs];
       const cf = conf(sc.ctx);

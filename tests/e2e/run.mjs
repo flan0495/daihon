@@ -159,6 +159,7 @@ async function main() {
   // 台本のないリポジトリに、台本帳の道具を入れる（AI がネットにつながらなくても済むように、アプリから入れる）
   console.log('1b. 台本帳の道具を入れる');
   const kitFiles = ['daihon.json', 'daihon/daihon.py', 'daihon/RULES.md', 'daihon/SETUP.md', 'daihon/guide.md', 'daihon/edits/README.md'];
+  check(await page.locator('.repo-head .badge.warn').count() === 0, '非公開のリポジトリには「公開」の印を出さない');
   check(await sec(page, 'me/shorts').getByText('アプリで入れずに、AI に頼む').count() === 1, '入れる前は、AI に頼むやり方も出す（たたんで）');
   await sec(page, 'me/shorts').getByRole('button', { name: '台本帳の道具を入れる' }).click();
   await page.locator('dialog .kit-files').waitFor();
@@ -301,6 +302,10 @@ async function main() {
   await page.locator('.editing').getByRole('button', { name: '閉じる', exact: true }).click();
   await page.locator('.blk[data-id="n001"]').click();
   await page.locator('.editing').getByRole('button', { name: '消す' }).click();
+  await page.locator('.blk[data-id="l005"]').click();
+  await page.locator('.editing [name=speaker]').fill('識');
+  await page.locator('.editing').getByRole('button', { name: '閉じる', exact: true }).click();
+  check((await page.locator('.blk[data-id="l005"] .speaker').textContent()) === '識' && (await page.locator('.blk[data-id="l005"] .say').textContent()) === '撮られたのは、夜の九時すぎ。', '話者を付けられる（読む文には入らない）');
   await page.locator('.stage-select').selectOption('確定');
   await page.locator('.blk[data-id="l004"]').click();
   await page.locator('.editing').getByRole('button', { name: '下に行を足す' }).click();
@@ -309,6 +314,7 @@ async function main() {
   const md8 = fake.read('scripts/demo01.md');
   check(/ある夜、山の上に三つの光が並びました。 \^l001\n字幕：山の上に【三つの光】\n見た人は、十人をこえています。 \^l002\n足した行です。 \^[a-z0-9]{4}\n字幕：足した／【行】\n/.test(md8), '足した行が、動かした場所に字幕付きで入る');
   check(!md8.includes('〔メモ〕ここで地図を出す'), '消した行がなくなる');
+  check(md8.includes('撮られたのは、夜の九時すぎ。 ^l005\n話者：識\n'), '話者は「話者：…」の行で、セリフのすぐ下に書かれる');
   check(md8.includes('stage: 確定'), '段階が変わる');
   check(!/〔無音〕 \^l004\n字幕：【問題の映像】\n〔無音〕/.test(md8), '何も書かずに閉じた行は残らない');
   check(fake.read('voice/guide.md').includes('- ある夜：テストで足した\n<!-- /daihon:ng -->'), 'NG が語り口のきまりに足される');
@@ -446,6 +452,30 @@ async function main() {
   await page.locator('.panel .ncard').first().waitFor();
   check(true, 'iPad の横向きでも開ける');
   await shot(page, 'ipad-1-script');
+  errors.push(...page.errors);
+  await ctx.close();
+
+  // ------------------------------------------------------------ 13b. ファイルがとても多いリポジトリ（一覧が途中まで）
+  console.log('13b. ファイルが多すぎて、一覧が途中までのリポジトリ');
+  const oldLog = JSON.stringify({ at: '2026-01-01T00:00:00+09:00', script: 'demo01', line: 'l001', kind: 'edit', before: 'A', after: 'B' }) + '\n';
+  const oldNotes = JSON.stringify({ version: 1, items: [{ id: 'cm99', type: 'comment', line: 'l007', body: '前からあるメモ', tag: 'その他', status: 'open', by: 'me', at: '2026-01-01T00:00:00+09:00' }] }, null, 1) + '\n';
+  const fake3 = new FakeGitHub({ repo: 'big', isPrivate: false, files: { ...repoFiles(), [`voice/edits/${month}.jsonl`]: oldLog, 'scripts/demo01.notes.json': oldNotes } });
+  fake3.hide = (p) => p !== 'README.md'; // まとめての一覧には README しか出ない
+  ({ ctx, page } = await open(browser, [fake3], url, { viewport: { width: 1280, height: 860 } }));
+  await page.evaluate(() => localStorage.setItem('daihon.settings', JSON.stringify({ token: 'test-token', repos: [{ repo: 'me/big', branch: 'main' }] })));
+  await page.reload();
+  await page.locator('.script-card').first().waitFor();
+  check(await page.locator('.script-card').count() === 2, '一覧が途中までなら、台本のフォルダをあらためて読んで並べる');
+  check(await page.locator('.repo-head .badge.warn', { hasText: '公開' }).count() === 1, '公開のリポジトリには「公開」の印を出す');
+  await page.getByText('見本：山の上の三つの光').click();
+  await page.locator('.blk[data-id="l001"]').waitFor();
+  check(await page.locator('mark.ng').count() === 4 && (await page.locator('.blk[data-id="l007"] .badge.com').count()) === 1, '一覧にないファイル（語り口のきまり・メモ）も、1つずつ読みに行く');
+  await editLine(page, 'l002', '見た人は、十人ほど。');
+  await save(page);
+  const log3 = fake3.read(`voice/edits/${month}.jsonl`);
+  check(log3.startsWith(oldLog) && log3.split('\n').filter(Boolean).length === 2, '前からある直しの記録を消さずに、後ろに足す');
+  check(fake3.read('scripts/demo01.notes.json') === oldNotes, '前からあるメモを消さない');
+  check(fake3.read('voice/guide.md') === (await import('./demo.mjs')).GUIDE, '語り口のきまりも変えない');
   errors.push(...page.errors);
   await ctx.close();
 

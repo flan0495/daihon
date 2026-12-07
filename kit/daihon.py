@@ -44,7 +44,8 @@ def parse(text):
       見出し {"id", "kind": "heading", "level": 1-3, "text"}
       演出   {"id", "kind": "direction", "text"}
       メモ   {"id", "kind": "note", "text"}
-      セリフ {"id", "kind": "line", "text": 読ませる文（無音なら ""）, "cap": None=セリフと同じ／""=字幕なし／文字列}
+      セリフ {"id", "kind": "line", "text": 読ませる文（無音なら ""）, "cap": None=セリフと同じ／""=字幕なし／文字列,
+             "speaker": 話者（あるときだけ）}
     """
     lines = text.replace("\r\n", "\n").split("\n")
     front, blocks, warnings = {}, [], []
@@ -60,6 +61,17 @@ def parse(text):
     for n in range(start, len(lines)):
         raw = lines[n].strip()
         if not raw:
+            continue
+        if raw.startswith("話者：") or raw.startswith("話者:"):
+            val = raw[3:].strip()
+            if blocks and blocks[-1]["kind"] == "line":
+                if val:
+                    blocks[-1]["speaker"] = val
+                else:
+                    blocks[-1].pop("speaker", None)
+            else:
+                warnings.append(f"{n + 1}行目：話者の前にセリフがない（メモとして残した）")
+                blocks.append({"id": "", "kind": "note", "text": raw})
             continue
         if raw.startswith("字幕：") or raw.startswith("字幕:"):
             val = raw[3:].strip()
@@ -99,6 +111,8 @@ def block_lines(b, with_id=True):
     if k == "note":
         return [MARK_NOTE + b["text"] + tail]
     out = [(b["text"] or MARK_SILENT) + tail]
+    if b.get("speaker"):
+        out.append("話者：" + b["speaker"])
     cap = b.get("cap")
     if cap is not None:
         out.append("字幕：" + (CAP_NONE if cap == "" else cap.replace("\n", "／")))
@@ -283,6 +297,17 @@ def check(doc, ngs):
     stage = doc["front"].get("stage")
     if stage and stage not in STAGES:
         warns.append(f"stage「{stage}」は {'・'.join(STAGES)} のどれか")
+    # 話者：front matter の speakers（「カセツ, 識」など）があれば、その中から
+    listed = [s.strip() for s in re.split(r"[,、，]", doc["front"].get("speakers", "")) if s.strip()]
+    known = set(listed) | {b["speaker"] for b in doc["blocks"] if b.get("speaker")}
+    for b in doc["blocks"]:
+        if b["kind"] != "line":
+            continue
+        if listed and b.get("speaker") and b["speaker"] not in listed:
+            warns.append(f"話者「{b['speaker']}」は speakers（{'・'.join(listed)}）にない ^{b['id']}")
+        m = re.match(r"^([^\s：:]{1,12})[：:]", b["text"])
+        if m and m.group(1) in known:
+            warns.append(f"セリフが「{m.group(1)}：」で始まっている（話者は次の行に「話者：{m.group(1)}」と書く。今のままだと名前も読まれる） ^{b['id']}")
     run = []
     for b in doc["blocks"]:
         if b["kind"] != "line" or not b["text"]:
@@ -458,7 +483,7 @@ def cmd_lines(r, a):
     for b in doc["blocks"]:
         item = {"line": b["id"], "kind": b["kind"], "section": where.get(b["id"], "")}
         if b["kind"] == "line":
-            item.update({"say": b["text"], "cap": shown_caption(b)})
+            item.update({"say": b["text"], "cap": shown_caption(b), "speaker": b.get("speaker", "")})
         else:
             item["text"] = b["text"]
             if b["kind"] == "heading":

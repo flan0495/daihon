@@ -302,6 +302,7 @@ button.badge { cursor: pointer; min-height: 26px; }
 .tag.prop { background: var(--prop-bg); color: var(--prop); }
 .kind-note .tag { background: var(--changed); color: #fff; }
 
+.speaker { display: inline-block; font-size: .78rem; font-weight: 700; color: var(--accent, #2f4a8a); border: 1px solid currentColor; border-radius: 999px; padding: 0 8px; margin-bottom: 2px; }
 .say { font-size: 1.05rem; line-height: 1.8; word-break: break-all; }
 .say.silent { color: var(--muted); font-size: .9rem; }
 mark.ng { background: var(--ng-bg); color: var(--ng-ink); border-radius: 3px; padding: 0 1px; text-decoration: underline wavy var(--ng-ink) 1px; text-underline-offset: 4px; }
