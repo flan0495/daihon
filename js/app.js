@@ -284,6 +284,10 @@ function showSettings() {
       S.settings.token && S.settings.repos.length ? btn('← もどる', () => { location.hash = '#/'; }, 'ghost') : null,
       h('h1', {}, '台本帳の設定')),
     h('main', { class: 'page narrow' },
+      // iPhone・iPad の Safari で開いている（ホーム画面のアイコンからではない）。ここで入れた鍵は、ホーム画面のアプリには引き継がれない
+      navigator.standalone === false ? h('div', { class: 'banner warn ios-hint' },
+        h('div', {}, 'iPhone・iPad では、先にホーム画面に置いて、そのアイコンから開いてください'),
+        h('div', { class: 'hint' }, 'Safari で入れた鍵は、ホーム画面のアプリには引き継がれないことがあります。共有ボタン（□に↑）→「ホーム画面に追加」→ ホーム画面の「台本帳」から開いて、そこで鍵とリポジトリを入れます。')) : null,
       h('section', { class: 'card' },
         h('label', { for: 'f-token' }, '鍵（GitHub のアクセストークン）'), token,
         h('p', { class: 'hint' }, '鍵はこの端末の中だけに保存し、GitHub 以外には送りません。端末ごとに一度入れます。1つの鍵で、下のリポジトリすべてを使います。'),
@@ -301,7 +305,7 @@ function showSettings() {
           h('li', {}, 'Repository access は「Only select repositories」で、台本を置く動画のリポジトリを全部選ぶ'),
           h('li', {}, 'Permissions で「Contents」を「Read and write」にする（「Add permissions」ボタンがあれば、それで「Contents」を選ぶ）。ほかは触らない'),
           h('li', {}, '「Generate token」を押し、出てきた鍵をコピーして、上の欄に貼る')),
-        h('p', { class: 'hint' }, 'あとで動画のリポジトリが増えたら、GitHub の同じ画面でこの鍵を開き「Edit」でリポジトリを足してから、上の欄でも足します。'),
+        h('p', { class: 'hint' }, 'あとで動画のリポジトリが増えたら、GitHub の同じ画面でこの鍵を開き「Edit」でリポジトリを足してから、上の欄でも足します（「Edit」が見当たらなければ、同じ手順で鍵を作り直して貼り直す）。'),
         h('p', { class: 'hint' }, '端末をなくしたら、同じ画面でその鍵を「Delete」すれば使えなくなります。')),
       S.settings.token ? h('section', { class: 'card' },
         btn('この端末から鍵を消す', () => {

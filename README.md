@@ -87,16 +87,15 @@ AI の作業場所はネットにつながらないことがあるので、1. �
 
 ## 使い始める
 
-1. この画面を開く（GitHub Pages の URL）
+1. この画面を開く（GitHub Pages の URL）。**iPhone・iPad は、先に共有ボタンから「ホーム画面に追加」して、そのアイコンから開く**（Safari で入れた鍵は、ホーム画面のアプリには引き継がれないことがある）
 2. GitHub で鍵を作る：右上のアイコン →「Settings」→「Developer settings」→「Personal access tokens」→「Fine-grained tokens」→「Generate new token」
    - Expiration：1年くらい（Custom）
    - Repository access：「Only select repositories」で、台本を置く動画のリポジトリを全部
    - Permissions：「Contents」を「Read and write」（「Add permissions」ボタンがある画面なら、それで「Contents」を選ぶ）
 3. 画面の設定に鍵を貼り、リポジトリ（「持ち主/名前」か URL）を1つずつ「足す」→「保存」
-4. スマホ・iPad は、共有ボタンから「ホーム画面に追加」
 
 鍵は端末ごとに1つ作ると、端末をなくしたときにその鍵だけ消せます。
-動画のリポジトリが増えたら、GitHub の鍵の画面でその鍵を開いて「Edit」でリポジトリを足し、アプリの設定でも足します。
+動画のリポジトリが増えたら、GitHub の鍵の画面でその鍵を開いて「Edit」でリポジトリを足し、アプリの設定でも足します（「Edit」が見当たらなければ、鍵を作り直して貼り直す）。
 
 ## 開発
 

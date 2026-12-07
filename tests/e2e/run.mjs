@@ -449,6 +449,19 @@ async function main() {
   errors.push(...page.errors);
   await ctx.close();
 
+  // ------------------------------------------------------------ 13. iPhone の Safari（ホーム画面からではない）
+  console.log('13. iPhone の Safari で開いたとき');
+  ctx = await browser.newContext({ ...phone, locale: 'ja-JP' });
+  await ctx.addInitScript(() => Object.defineProperty(Navigator.prototype, 'standalone', { get: () => false }));
+  page = await ctx.newPage();
+  await page.goto(url);
+  await page.locator('.ios-hint').waitFor();
+  check((await page.locator('.ios-hint').textContent()).includes('ホーム画面に置いて'), 'Safari のままなら、先にホーム画面に置くよう知らせる（鍵が引き継がれないため）');
+  await ctx.close();
+  ({ ctx, page } = await open(browser, fakes, url, phone));
+  check(await page.locator('.ios-hint').count() === 0, 'ほかのブラウザやホーム画面からなら、その知らせは出ない');
+  await ctx.close();
+
   check(errors.length === 0, `画面のエラーなし${errors.length ? '：' + errors.join(' / ') : ''}`);
   await browser.close();
   server.close();
