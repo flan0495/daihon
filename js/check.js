@@ -1,4 +1,4 @@
-// NG の言い回し・語尾の続き・尺の目安・秒数。pipeline/daihon.py の check と同じ規則。
+// NG の言い回し・語尾の続き・尺の目安・秒数。kit/daihon.py の check と同じ規則。
 
 export const LONG_LINE = 60;
 export const BASE_CPS = 6.0; // 1秒に読む文字数の目安（tempo 1.0 のとき）。書き出した秒数があれば、それで合わせる

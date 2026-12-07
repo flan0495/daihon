@@ -93,7 +93,7 @@ export class FakeGitHub {
     this.log.push(`${method} ${path}${u.search}`);
     if (headers.authorization !== 'Bearer test-token') return { status: 401, body: { message: 'Bad credentials' } };
     const base = `/repos/${this.owner}/${this.repo}`;
-    if (!path.startsWith(base)) return { status: 404, body: { message: 'Not Found' } };
+    if (!path.toLowerCase().startsWith(base.toLowerCase())) return { status: 404, body: { message: 'Not Found' } }; // 本物と同じく、大文字・小文字は区別しない
     const rest = path.slice(base.length);
     let m;
     if (method === 'GET' && rest === '') return { status: 200, body: { full_name: `${this.owner}/${this.repo}`, default_branch: this.defaultBranch } };

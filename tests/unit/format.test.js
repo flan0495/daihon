@@ -7,7 +7,7 @@ import {
 
 const fix = (name) => readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8');
 
-test('見本の台本を、動画のリポジトリの daihon.py と同じ形に読む', () => {
+test('見本の台本を、kit/daihon.py と同じ形に読む', () => {
   const doc = parse(fix('sample.md'));
   const want = JSON.parse(fix('sample.json'));
   assert.deepEqual(doc.front, want.front);

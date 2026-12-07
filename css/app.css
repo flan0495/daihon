@@ -190,6 +190,8 @@ details.menu > summary::-webkit-details-marker { display: none; }
 
 .status { color: var(--muted); text-align: center; padding: 24px 0; }
 .status.boot { padding-top: 40vh; }
+dialog .status, .card .status { text-align: left; padding: 8px 0; }
+.status:empty { padding: 0; }
 .error { color: var(--danger); background: var(--danger-bg); padding: 12px; border-radius: var(--radius); }
 .hint { font-size: .85rem; color: var(--muted); margin: 6px 0; }
 .hint.warn { color: var(--warn); }
@@ -202,6 +204,23 @@ details.menu > summary::-webkit-details-marker { display: none; }
 .stage-hint { margin: 0 0 10px; }
 
 /* ---------------------------------------------------------------- 一覧 */
+.repo-sec { margin-bottom: 26px; }
+.repo-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0 4px; }
+.repo-head h2 { margin: 0; font-size: 1.1rem; }
+.empty { background: var(--surface); border: 1px dashed var(--line); border-radius: var(--radius); padding: 12px 14px; margin-top: 10px; }
+.empty p { margin: 4px 0; }
+.empty { overflow-wrap: anywhere; }
+.empty .row { margin: 10px 0 6px; }
+.empty details { margin-top: 10px; }
+.empty details summary { cursor: pointer; }
+.ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 4px; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
+.ask-text { flex: 1 1 240px; overflow-wrap: anywhere; -webkit-user-select: all; user-select: all; font-size: .95rem; }
+.kit-files { margin: 6px 0 10px; padding-left: 1.2em; }
+.kit-files code { font-size: .9rem; overflow-wrap: anywhere; }
+.repo-list { display: grid; gap: 8px; }
+.repo-row { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; word-break: break-all; }
+.add-row input { flex: 1 1 220px; }
+h2.sub { font-size: .95rem; margin: 20px 0 8px; }
 .script-list { display: grid; gap: 10px; margin-top: 12px; }
 .script-card {
   display: block;

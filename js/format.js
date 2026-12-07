@@ -1,4 +1,4 @@
-// 台本（scripts/<id>.md）の読み書き。動画のリポジトリの pipeline/daihon.py（Python）と同じ規則。
+// 台本（<id>.md）の読み書き。kit/daihon.py（Python。AI が使う道具）と同じ規則。
 // 変えるときは両方を変え、tests/fixtures/sample.md と sample.json を両方のテストで通す。
 
 export const MARK = { direction: '〔演出〕', note: '〔メモ〕', silent: '〔無音〕' };

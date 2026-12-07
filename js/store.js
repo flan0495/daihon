@@ -32,10 +32,20 @@ function del(key) {
   localStorage.removeItem(P + key);
 }
 
-export const DEFAULTS = { token: '', repo: '', branch: '', folder: 'scripts', guide: 'voice/guide.md', edits: 'voice/edits' };
+// 設定：{token, repos: [{repo:'持ち主/名前', branch, folder, guide, edits}, …]}。鍵は1つで、すべてのリポジトリに使う
+export const REPO_DEFAULTS = { repo: '', branch: '', folder: 'scripts', guide: 'voice/guide.md', edits: 'voice/edits' };
 
 export function loadSettings() {
-  return { ...DEFAULTS, ...get('settings', {}) };
+  const s = get('settings', {}) || {};
+  let repos = Array.isArray(s.repos) ? s.repos : [];
+  if (!repos.length && s.repo) {
+    // 前の形（リポジトリが1つ）から移す
+    repos = [{ repo: s.repo, branch: s.branch, folder: s.folder, guide: s.guide, edits: s.edits }];
+  }
+  return {
+    token: s.token || '',
+    repos: repos.filter((r) => r && r.repo).map((r) => ({ ...REPO_DEFAULTS, ...Object.fromEntries(Object.entries(r).filter(([, v]) => v !== undefined && v !== null)) })),
+  };
 }
 
 export function saveSettings(s) {

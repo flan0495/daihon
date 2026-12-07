@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/unit/*.test.js",
+    "test:kit": "python3 -m unittest discover -s tests/kit",
     "e2e": "node tests/e2e/run.mjs",
     "serve": "python3 -m http.server 8080"
   }

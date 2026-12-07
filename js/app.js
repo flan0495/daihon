@@ -17,7 +17,21 @@ import * as store from './store.js';
 
 const APP = document.getElementById('app');
 const TAGS = ['言い回し', '構成', '演出', '字幕', '事実', 'その他'];
-const S = { settings: store.loadSettings(), gh: null, snap: null, list: null, script: null, branches: null };
+const S = { settings: store.loadSettings(), ghs: new Map(), snaps: new Map(), confs: new Map(), branchesBy: new Map(), ctx: null, script: null };
+
+// リポジトリの中の設定（台本のフォルダなど）。なければ、前からの形（scripts/・voice/）
+const CONF_FILE = 'daihon.json';
+// 「台本帳の道具を入れる」で、このアプリの kit/ からリポジトリに写すもの：[kit の中の場所, リポジトリの中の場所]
+const KIT = [
+  ['templates/daihon.json', CONF_FILE],
+  ['daihon.py', 'daihon/daihon.py'],
+  ['RULES.md', 'daihon/RULES.md'],
+  ['SETUP.md', 'daihon/SETUP.md'],
+  ['templates/guide.md', 'daihon/guide.md'],
+  ['templates/edits-README.md', 'daihon/edits/README.md'],
+];
+const KIT_SETUP_URL = 'https://raw.githubusercontent.com/flan0495/daihon/main/kit/SETUP.md';
+const ASK_AI = '最新を取り込んでから（git pull）、daihon/SETUP.md の手順で、このリポジトリを台本帳に対応させて。';
 
 // ---------------------------------------------------------------- 小さな道具
 function h(tag, attrs, ...kids) {
@@ -65,29 +79,67 @@ function errorText(e) {
   return 'うまくいきませんでした：' + (e && e.message ? e.message : String(e));
 }
 
-function repoKey() {
-  return S.settings.repo;
+// リポジトリごとの設定（c）：{repo:'持ち主/名前', branch, folder, guide, edits}
+function repoKey(c = S.ctx) {
+  return c.repo;
 }
 
-function branch() {
-  return S.settings.branch;
+function branch(c = S.ctx) {
+  return c.branch;
 }
 
-function folder() {
-  return (S.settings.folder || 'scripts').replace(/\/+$/, '');
-}
-
-function gh() {
-  if (!S.gh) {
-    const [owner, repo] = S.settings.repo.split('/');
-    S.gh = new GitHub({ token: S.settings.token, owner, repo, cache: store.blobCache });
+/** リポジトリの daihon.json を読む（台本を開く前・一覧を出す前に呼ぶ）。 */
+async function loadConf(c, snap) {
+  let file = null;
+  const text = await readFile(snap, CONF_FILE, c);
+  if (text) {
+    try {
+      const j = JSON.parse(text);
+      if (j && typeof j === 'object') file = j;
+    } catch { /* 読めない daihon.json は使わない */ }
   }
-  return S.gh;
+  const pick = (k) => {
+    const v = [file && file[k], c[k], store.REPO_DEFAULTS[k]].find((x) => typeof x === 'string' && x.replace(/^\/+|\/+$/g, '').trim());
+    return v.trim().replace(/^\/+|\/+$/g, '');
+  };
+  const cf = { folder: pick('folder'), guide: pick('guide'), edits: pick('edits'), file: !!text };
+  S.confs.set(c.repo, cf);
+  return cf;
 }
 
-async function readFile(snap, path) {
+function conf(c = S.ctx) {
+  return S.confs.get(c.repo) || { folder: 'scripts', guide: 'voice/guide.md', edits: 'voice/edits', file: false };
+}
+
+function folder(c = S.ctx) {
+  return conf(c).folder;
+}
+
+function repoName(c) {
+  return c.repo.split('/')[1] || c.repo;
+}
+
+function gh(c = S.ctx) {
+  let g = S.ghs.get(c.repo);
+  if (!g) {
+    const [owner, repo] = c.repo.split('/');
+    g = new GitHub({ token: S.settings.token, owner, repo, cache: store.blobCache });
+    S.ghs.set(c.repo, g);
+  }
+  return g;
+}
+
+async function readFile(snap, path, c = S.ctx) {
   const sha = snap.files.get(path);
-  return sha ? gh().blob(sha) : null;
+  return sha ? gh(c).blob(sha) : null;
+}
+
+function findRepo(name) {
+  return S.settings.repos.find((r) => r.repo.toLowerCase() === String(name).toLowerCase()) || null;
+}
+
+function scriptHash(c, id) {
+  return `#/s/${c.repo.split('/').map(encodeURIComponent).join('/')}/${encodeURIComponent(id)}`;
 }
 
 async function mapLimit(items, n, fn) {
@@ -138,9 +190,15 @@ function ngTextEl(text, matchers, cls = 'say') {
 // ---------------------------------------------------------------- 画面の切り替え
 function route() {
   const hash = location.hash || '#/';
-  if (!S.settings.token || !S.settings.repo || hash === '#/settings') return showSettings();
-  const m = hash.match(/^#\/s\/(.+)$/);
-  if (m) return openScript(decodeURIComponent(m[1]));
+  if (!S.settings.token || !S.settings.repos.length || hash === '#/settings') return showSettings();
+  let m = hash.match(/^#\/s\/([^/]+)\/([^/]+)\/(.+)$/);
+  if (m) {
+    const c = findRepo(`${decodeURIComponent(m[1])}/${decodeURIComponent(m[2])}`);
+    if (c) return openScript(c, decodeURIComponent(m[3]));
+    return showList(`「${decodeURIComponent(m[1])}/${decodeURIComponent(m[2])}」は設定にないリポジトリです。設定で足してください。`);
+  }
+  m = hash.match(/^#\/s\/([^/]+)$/); // 前の形（リポジトリが1つだったころ）のリンク
+  if (m) return openScript(S.settings.repos[0], decodeURIComponent(m[1]));
   return showList();
 }
 
@@ -150,105 +208,152 @@ window.addEventListener('hashchange', () => {
 });
 
 // ---------------------------------------------------------------- 設定
+function cleanRepo(v) {
+  // https://github.com/持ち主/名前（/tree/… 付きでも）・github.com/…・git@github.com:….git のどれでもよい
+  return v.trim().replace(/^(https?:\/\/)?(www\.)?github\.com\//i, '').replace(/^git@github\.com:/i, '')
+    .replace(/[?#].*$/, '').replace(/\/+$/, '').replace(/\.git$/, '').split('/').slice(0, 2).join('/');
+}
+
 function showSettings() {
   S.script = null;
-  const s = S.settings;
+  const work = { token: S.settings.token, repos: S.settings.repos.map((r) => ({ ...r })) };
   const status = h('p', { class: 'status' });
-  const f = {
-    repo: h('input', { id: 'f-repo', value: s.repo, placeholder: '持ち主/リポジトリ名', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' }),
-    token: h('input', { id: 'f-token', type: 'password', value: s.token, placeholder: 'github_pat_…', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' }),
-    branch: h('input', { id: 'f-branch', value: s.branch, placeholder: '空なら既定の枝', autocapitalize: 'off', spellcheck: 'false' }),
-    folder: h('input', { id: 'f-folder', value: s.folder, autocapitalize: 'off', spellcheck: 'false' }),
-    guide: h('input', { id: 'f-guide', value: s.guide, autocapitalize: 'off', spellcheck: 'false' }),
-    edits: h('input', { id: 'f-edits', value: s.edits, autocapitalize: 'off', spellcheck: 'false' }),
-  };
-  async function connect() {
-    const next = {
-      ...s, repo: f.repo.value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/+$/, ''),
-      token: f.token.value.trim(), branch: f.branch.value.trim(), folder: f.folder.value.trim() || 'scripts',
-      guide: f.guide.value.trim(), edits: f.edits.value.trim(),
-    };
-    if (!/^[\w.-]+\/[\w.-]+$/.test(next.repo)) return (status.textContent = 'リポジトリは「持ち主/名前」の形で入れてください。');
-    if (!next.token) return (status.textContent = '鍵（トークン）を入れてください。');
+  const token = h('input', { id: 'f-token', type: 'password', value: work.token, placeholder: 'github_pat_…', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  const addInput = h('input', { id: 'f-repo', placeholder: '持ち主/リポジトリ名（GitHub の URL でもよい）', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
+    onkeydown: (e) => { if (e.key === 'Enter') addRepo(); } });
+  const list = h('div', { class: 'repo-list' });
+
+  function drawList() {
+    fill(list, work.repos.length ? work.repos.map((r, i) => {
+      return h('div', { class: 'repo-row' },
+        h('div', { class: 'row between' },
+          h('div', {}, h('b', {}, r.repo), r.branch ? h('span', { class: 'muted small' }, `　枝：${r.branch}`) : null),
+          btn('外す', () => { work.repos.splice(i, 1); drawList(); }, 'ghost danger mini')));
+    }) : h('p', { class: 'hint' }, 'まだありません。下の欄に、台本を置くリポジトリを足してください（動画のリポジトリをいくつでも）。'));
+  }
+
+  async function addRepo() {
+    const name = cleanRepo(addInput.value);
+    if (!/^[\w.-]+\/[\w.-]+$/.test(name)) return (status.textContent = 'リポジトリは「持ち主/名前」の形で入れてください（例：yourname/videos）。');
+    if (work.repos.some((r) => r.repo.toLowerCase() === name.toLowerCase())) return (status.textContent = 'そのリポジトリはもう入っています。');
+    const tk = token.value.trim();
+    if (!tk) return (status.textContent = '先に、鍵（トークン）を入れてください。');
     status.textContent = 'つないでいます…';
-    const [owner, repo] = next.repo.split('/');
     try {
-      const info = await new GitHub({ token: next.token, owner, repo }).repoInfo();
-      if (!next.branch) next.branch = info.default_branch;
-      S.settings = next;
-      S.gh = null;
-      S.snap = null;
-      S.list = null;
-      store.saveSettings(next);
-      status.textContent = 'つながりました。';
-      location.hash = '#/';
-      route();
+      const [owner, repo] = name.split('/');
+      const info = await new GitHub({ token: tk, owner, repo }).repoInfo();
+      work.repos.push({ ...store.REPO_DEFAULTS, repo: info.full_name || name, branch: info.default_branch });
+      addInput.value = '';
+      status.textContent = `「${info.full_name || name}」を足しました。最後に「保存」を押してください。`;
+      drawList();
     } catch (e) {
-      status.textContent = errorText(e);
+      status.textContent = `「${name}」：${errorText(e)}`;
     }
   }
+
+  async function saveAll() {
+    if (addInput.value.trim()) await addRepo();
+    const tk = token.value.trim();
+    if (!tk) return (status.textContent = '鍵（トークン）を入れてください。');
+    if (!work.repos.length) return (status.textContent = 'リポジトリを1つ以上足してください。');
+    status.textContent = '確かめています…';
+    const bad = [];
+    await mapLimit(work.repos, 4, async (r) => {
+      try {
+        const [owner, repo] = r.repo.split('/');
+        const info = await new GitHub({ token: tk, owner, repo }).repoInfo();
+        if (!r.branch) r.branch = info.default_branch;
+      } catch (e) {
+        bad.push(`「${r.repo}」：${errorText(e)}`);
+      }
+    });
+    if (bad.length) return (status.textContent = bad.join(' ') + '（外すか、鍵でこのリポジトリを選んでください）');
+    S.settings = { token: tk, repos: work.repos.map((r) => ({ ...store.REPO_DEFAULTS, ...r, folder: r.folder || 'scripts' })) };
+    store.saveSettings(S.settings);
+    S.ghs.clear();
+    S.snaps.clear();
+    S.confs.clear();
+    status.textContent = '保存しました。';
+    location.hash = '#/';
+    route();
+  }
+
+  drawList();
   fill(APP,
     h('header', { class: 'topbar' },
-      s.token ? btn('← もどる', () => { location.hash = '#/'; }, 'ghost') : null,
+      S.settings.token && S.settings.repos.length ? btn('← もどる', () => { location.hash = '#/'; }, 'ghost') : null,
       h('h1', {}, '台本帳の設定')),
     h('main', { class: 'page narrow' },
       h('section', { class: 'card' },
-        h('label', { for: 'f-repo' }, 'リポジトリ'), f.repo,
-        h('label', { for: 'f-token' }, '鍵（GitHub のアクセストークン）'), f.token,
-        h('p', { class: 'hint' }, '鍵はこの端末の中だけに保存し、GitHub 以外には送りません。端末ごとに一度入れます。'),
-        h('details', {},
-          h('summary', {}, 'こまかい設定'),
-          h('label', { for: 'f-branch' }, '枝（ブランチ）'), f.branch,
-          h('label', { for: 'f-folder' }, '台本のフォルダ'), f.folder,
-          h('label', { for: 'f-guide' }, '語り口のきまり（NG の一覧）'), f.guide,
-          h('label', { for: 'f-edits' }, '直しの記録のフォルダ'), f.edits),
-        h('div', { class: 'row' }, btn('つないでみる', connect, 'primary')),
+        h('label', { for: 'f-token' }, '鍵（GitHub のアクセストークン）'), token,
+        h('p', { class: 'hint' }, '鍵はこの端末の中だけに保存し、GitHub 以外には送りません。端末ごとに一度入れます。1つの鍵で、下のリポジトリすべてを使います。'),
+        h('h2', { class: 'sub' }, '台本を置くリポジトリ'),
+        list,
+        h('div', { class: 'row add-row' }, addInput, btn('足す', addRepo)),
+        h('div', { class: 'row' }, btn('保存', saveAll, 'primary')),
         status),
       h('section', { class: 'card' },
         h('h2', {}, '鍵の作り方'),
         h('ol', {},
           h('li', {}, 'この端末のブラウザで GitHub にログインし、右上の自分のアイコン →「Settings」→ いちばん下の「Developer settings」'),
           h('li', {}, '「Personal access tokens」→「Fine-grained tokens」→「Generate new token」'),
-          h('li', {}, 'Token name は端末の名前（例：iPhone）。Expiration は好きな長さ'),
-          h('li', {}, 'Repository access は「Only select repositories」で、台本のリポジトリだけを選ぶ'),
+          h('li', {}, 'Token name は端末の名前（例：iPhone）。Expiration は1年くらい（Custom）'),
+          h('li', {}, 'Repository access は「Only select repositories」で、台本を置く動画のリポジトリを全部選ぶ'),
           h('li', {}, 'Permissions で「Contents」を「Read and write」にする（「Add permissions」ボタンがあれば、それで「Contents」を選ぶ）。ほかは触らない'),
           h('li', {}, '「Generate token」を押し、出てきた鍵をコピーして、上の欄に貼る')),
+        h('p', { class: 'hint' }, 'あとで動画のリポジトリが増えたら、GitHub の同じ画面でこの鍵を開き「Edit」でリポジトリを足してから、上の欄でも足します。'),
         h('p', { class: 'hint' }, '端末をなくしたら、同じ画面でその鍵を「Delete」すれば使えなくなります。')),
-      s.token ? h('section', { class: 'card' },
+      S.settings.token ? h('section', { class: 'card' },
         btn('この端末から鍵を消す', () => {
           if (!confirm('この端末から鍵を消しますか？（保存していない直しは残ります）')) return;
           store.forgetToken();
           S.settings = store.loadSettings();
-          S.gh = null;
+          S.ghs.clear();
           showSettings();
         }, 'danger')) : null));
 }
 
-// ---------------------------------------------------------------- 台本の一覧
-async function showList() {
+// ---------------------------------------------------------------- 台本の一覧（すべてのリポジトリ）
+async function showList(notice) {
   S.script = null;
-  const body = h('main', { class: 'page' }, h('p', { class: 'status' }, '読み込んでいます…'));
-  const branchBtn = btn(`枝：${branch()}`, () => pickBranch(), 'chip');
+  S.ctx = null;
+  const sections = S.settings.repos.map((c) => h('section', { class: 'repo-sec', dataset: { repo: c.repo } },
+    h('p', { class: 'status' }, `${repoName(c)}：読み込んでいます…`)));
   fill(APP,
     h('header', { class: 'topbar' },
       h('h1', {}, '台本帳'),
       h('div', { class: 'spacer' }),
-      btn('最新を読む', () => { S.snap = null; S.list = null; showList(); }, 'ghost'),
+      btn('最新を読む', () => { S.snaps.clear(); showList(); }, 'ghost'),
       btn('設定', () => { location.hash = '#/settings'; }, 'ghost')),
-    h('div', { class: 'toolbar' }, branchBtn, h('span', { class: 'muted small' }, S.settings.repo)),
-    body);
+    h('main', { class: 'page' },
+      notice ? h('div', { class: 'banner warn' }, notice) : null,
+      sections));
+  await Promise.all(S.settings.repos.map((c, i) => fillRepo(c, sections[i])));
+}
+
+async function fillRepo(c, sec) {
+  const head = h('div', { class: 'repo-head' },
+    h('h2', {}, repoName(c)),
+    h('span', { class: 'muted small' }, c.repo),
+    btn(`枝：${branch(c)}`, () => pickBranch(c), 'chip'),
+    h('div', { class: 'spacer' }),
+    btn('＋ 新しい台本', () => newScriptDialog(c), 'chip'));
   try {
-    if (!S.snap) S.snap = await gh().snapshot(branch());
-    const snap = S.snap;
-    const dir = folder() + '/';
-    const paths = [...snap.files.keys()].filter((p) => p.startsWith(dir) && p.endsWith('.md')
+    let snap = S.snaps.get(c.repo);
+    if (!snap) {
+      snap = await gh(c).snapshot(branch(c));
+      S.snaps.set(c.repo, snap);
+    }
+    await loadConf(c, snap);
+    const dir = folder(c) + '/';
+    const mdPaths = [...snap.files.keys()].filter((p) => p.startsWith(dir) && p.endsWith('.md')
       && !p.slice(dir.length).includes('/') && !/readme\.md$/i.test(p));
-    const items = await mapLimit(paths, 6, async (p) => {
+    const items = await mapLimit(mdPaths, 6, async (p) => {
       const id = p.slice(dir.length, -3);
-      const doc = parse(await readFile(snap, p));
+      const doc = parse(await readFile(snap, p, c));
       let comments = 0;
       let proposals = 0;
-      const nt = await readFile(snap, `${dir}${id}.notes.json`);
+      const nt = await readFile(snap, `${dir}${id}.notes.json`, c);
       if (nt) {
         try {
           for (const n of parseNotes(nt).items) {
@@ -259,11 +364,10 @@ async function showList() {
       }
       return { id, front: doc.front, comments, proposals, lines: doc.blocks.filter((b) => b.kind === 'line').length };
     });
-    const drafts = new Set(store.draftIds(repoKey(), branch()));
+    const drafts = new Set(store.draftIds(repoKey(c), branch(c)));
     const order = (st) => { const i = STAGES.indexOf(st); return i < 0 ? 1.5 : i === 3 ? 9 : i; };
     items.sort((a, b) => (drafts.has(b.id) - drafts.has(a.id)) || (order(a.front.stage) - order(b.front.stage)) || b.id.localeCompare(a.id));
-    S.list = items;
-    const cards = items.map((it) => h('a', { class: 'script-card', href: `#/s/${encodeURIComponent(it.id)}` },
+    const cards = items.map((it) => h('a', { class: 'script-card', href: scriptHash(c, it.id) },
       h('div', { class: 'sc-title' }, it.front.title || it.id),
       h('div', { class: 'sc-meta' },
         h('span', { class: `stage stage-${STAGES.indexOf(it.front.stage)}` }, it.front.stage || '段階なし'),
@@ -272,55 +376,143 @@ async function showList() {
         it.proposals ? h('span', { class: 'badge prop' }, `提案 ${it.proposals}`) : null,
         it.comments ? h('span', { class: 'badge com' }, `メモ ${it.comments}`) : null,
         drafts.has(it.id) ? h('span', { class: 'badge warn' }, '保存していない直しあり') : null)));
-    fill(body,
-      h('div', { class: 'row' }, btn('＋ 新しい台本', () => newScriptDialog(), 'primary')),
+    fill(sec, head,
       items.length ? h('div', { class: 'script-list' }, cards)
-        : h('p', { class: 'status' }, `「${dir}」に台本（.md）がありません。`),
+        : emptyRepo(c, sec, snap, dir),
       snap.truncated ? h('p', { class: 'hint' }, 'ファイルが多すぎて、一部しか読めていません。') : null);
-    checkNewBranches(body);
+    checkNewBranches(c, sec);
   } catch (e) {
-    fill(body, h('p', { class: 'error' }, errorText(e)), btn('もう一度', () => showList()));
+    fill(sec, head, h('p', { class: 'error' }, errorText(e)), btn('もう一度', () => { S.snaps.delete(c.repo); fillRepo(c, sec); }));
   }
 }
 
-async function checkNewBranches(container) {
+/** 台本がまだないリポジトリ：道具を入れるボタンと、AI への頼み方。 */
+function emptyRepo(c, sec, snap, dir) {
+  const ready = conf(c).file || snap.files.has('daihon/SETUP.md');
+  if (!ready) {
+    return h('div', { class: 'empty' },
+      h('p', {}, 'このリポジトリには、まだ台本帳の形式の台本がありません。'),
+      h('p', { class: 'hint' }, 'このリポジトリを台本帳に対応させるには、まず道具（台本の形式の説明と、AI が使う小さな道具）を入れます。そのあと、このリポジトリで作業している AI に、今ある台本をこの形に移してもらいます。'),
+      h('div', { class: 'row' }, btn('台本帳の道具を入れる', () => installKitDialog(c, sec), 'primary')),
+      h('details', { class: 'small' }, h('summary', { class: 'muted' }, 'アプリで入れずに、AI に頼む'),
+        h('p', { class: 'hint' }, 'AI がネットにつながる環境なら、次の文を AI に貼っても入ります。'),
+        askBox(`このリポジトリを台本帳に対応させて。手順は ${KIT_SETUP_URL}`)));
+  }
+  return h('div', { class: 'empty' },
+    h('p', {}, `道具は入っています。「${dir}」に台本はまだありません。`),
+    h('p', { class: 'hint' }, 'このリポジトリで作業している AI（Claude Code・Codex など）に、次の文を貼ってください。今ある台本を、この形に移します。新しく書くなら「＋ 新しい台本」。'),
+    askBox(ASK_AI));
+}
+
+function askBox(text) {
+  return h('div', { class: 'ask' },
+    h('div', { class: 'ask-text' }, text),
+    btn('コピー', () => copyText(text), 'chip'));
+}
+
+async function copyText(text) {
   try {
-    const names = (await gh().branches()).map((b) => b.name);
-    S.branches = names;
-    const known = store.loadKnownBranches(repoKey());
+    await navigator.clipboard.writeText(text);
+    toast('コピーしました。AI に貼ってください。');
+  } catch {
+    toast('コピーできませんでした。文を長押しして選んでください。');
+  }
+}
+
+async function kitFile(name) {
+  let res = null;
+  try {
+    res = await fetch(new URL(`kit/${name}`, location.href), { cache: 'no-cache' });
+  } catch { /* 下で断る */ }
+  // 電波がないと、画面の写し（index.html）が返ることがある。それを入れないように
+  if (!res || !res.ok || /text\/html/.test(res.headers.get('content-type') || '')) {
+    throw new Error(`道具のファイル（kit/${name}）を読めませんでした。電波を確かめて、もう一度。`);
+  }
+  return res.text();
+}
+
+function installKitDialog(c, sec) {
+  const status = h('p', { class: 'status' });
+  const close = () => { dlg.close(); dlg.remove(); };
+  const go = btn('入れる', async () => {
+    go.disabled = true;
+    status.textContent = '入れています…';
+    try {
+      const files = await Promise.all(KIT.map(async ([from, to]) => ({ path: to, content: await kitFile(from) })));
+      let added = null;
+      for (let attempt = 0; attempt < 3 && added === null; attempt++) {
+        const snap = await gh(c).snapshot(branch(c));
+        const add = files.filter((f) => !snap.files.has(f.path)); // すでにあるファイルは変えない
+        if (!add.length) {
+          added = 0;
+          break;
+        }
+        try {
+          await gh(c).commit({ branch: branch(c), parent: snap.head, files: add, message: '台本帳：道具を入れる（daihon/）' });
+          added = add.length;
+        } catch (e) {
+          if (!(e instanceof RefMoved)) throw e;
+        }
+      }
+      if (added === null) throw new Error('ほかの保存と重なりました。少し待ってから、もう一度。');
+      close();
+      toast(added ? '道具を入れました。' : '道具はもう入っていました。', 2000);
+      S.snaps.delete(c.repo);
+      fillRepo(c, sec);
+    } catch (e) {
+      go.disabled = false;
+      status.textContent = errorText(e);
+    }
+  }, 'primary');
+  const dlg = h('dialog', { class: 'dialog' },
+    h('h2', {}, `台本帳の道具を入れる（${repoName(c)}）`),
+    h('p', {}, `「${c.repo}」の枝「${branch(c)}」に、次のファイルを足します。すでにあるファイルは変えません。`),
+    h('ul', { class: 'kit-files' }, KIT.map(([, to]) => h('li', {}, h('code', {}, to)))),
+    h('p', { class: 'hint' }, '台本は daihon/scripts/ に置きます。ほかのファイル（動画を作る道具など）には触りません。'),
+    status,
+    h('div', { class: 'row' }, go, btn('やめる', close, 'ghost')));
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+async function checkNewBranches(c, sec) {
+  try {
+    const names = (await gh(c).branches()).map((b) => b.name);
+    S.branchesBy.set(c.repo, names);
+    const known = store.loadKnownBranches(repoKey(c));
     if (!known) {
-      store.saveKnownBranches(repoKey(), names);
+      store.saveKnownBranches(repoKey(c), names);
       return;
     }
-    const fresh = names.filter((n) => !known.includes(n) && n !== branch());
+    const fresh = names.filter((n) => !known.includes(n) && n !== branch(c));
     if (!fresh.length) return;
-    container.prepend(h('div', { class: 'banner' },
+    sec.querySelector('.repo-head').after(h('div', { class: 'banner' },
       h('div', {}, `新しい枝があります：${fresh.join('、')}`),
       h('div', { class: 'hint' }, 'AI が別の枝に記録したのかもしれません。切り替えると、その枝の台本を見られます。'),
       h('div', { class: 'row' },
-        ...fresh.slice(0, 3).map((n) => btn(`${n} を開く`, () => switchBranch(n))),
-        btn('わかった', (ev) => { store.saveKnownBranches(repoKey(), names); ev.target.closest('.banner').remove(); }, 'ghost'))));
+        ...fresh.slice(0, 3).map((n) => btn(`${n} を開く`, () => switchBranch(c, n))),
+        btn('わかった', (ev) => { store.saveKnownBranches(repoKey(c), names); ev.target.closest('.banner').remove(); }, 'ghost'))));
   } catch { /* 枝の一覧が読めなくても台本は使える */ }
 }
 
-function switchBranch(name) {
-  S.settings = { ...S.settings, branch: name };
+function switchBranch(c, name) {
+  c.branch = name;
   store.saveSettings(S.settings);
-  if (S.branches) store.saveKnownBranches(repoKey(), S.branches);
-  S.snap = null;
-  S.list = null;
+  const names = S.branchesBy.get(c.repo);
+  if (names) store.saveKnownBranches(repoKey(c), names);
+  S.snaps.delete(c.repo);
   location.hash = '#/';
   showList();
 }
 
-async function pickBranch() {
+async function pickBranch(c) {
   try {
-    const names = S.branches || (await gh().branches()).map((b) => b.name);
-    S.branches = names;
+    const names = S.branchesBy.get(c.repo) || (await gh(c).branches()).map((b) => b.name);
+    S.branchesBy.set(c.repo, names);
     const dlg = h('dialog', { class: 'dialog' },
-      h('h2', {}, '枝（ブランチ）を選ぶ'),
-      h('div', { class: 'branch-list' }, names.map((n) => btn(n, () => { dlg.close(); dlg.remove(); switchBranch(n); },
-        n === branch() ? 'primary' : ''))),
+      h('h2', {}, `${repoName(c)} の枝（ブランチ）を選ぶ`),
+      h('div', { class: 'branch-list' }, names.map((n) => btn(n, () => { dlg.close(); dlg.remove(); switchBranch(c, n); },
+        n === branch(c) ? 'primary' : ''))),
       h('div', { class: 'row' }, btn('閉じる', () => { dlg.close(); dlg.remove(); }, 'ghost')));
     document.body.append(dlg);
     dlg.showModal();
@@ -329,13 +521,13 @@ async function pickBranch() {
   }
 }
 
-function newScriptDialog() {
+function newScriptDialog(c) {
   const id = h('input', { placeholder: '例：s18_new_orb', autocapitalize: 'off', spellcheck: 'false' });
   const title = h('input', { placeholder: '例：海の上の光（あとで変えられる）' });
   const fmt = h('select', {}, h('option', { value: 'short' }, 'ショート'), h('option', { value: 'long' }, '長尺'));
   const status = h('p', { class: 'status' });
   const dlg = h('dialog', { class: 'dialog' },
-    h('h2', {}, '新しい台本'),
+    h('h2', {}, `新しい台本（${repoName(c)}）`),
     h('label', {}, '番号（半角の英数字と _ 。動画の id になる）'), id,
     h('label', {}, 'タイトル'), title,
     h('label', {}, '種類'), fmt,
@@ -347,19 +539,20 @@ function newScriptDialog() {
         if (!/^[a-z0-9][a-z0-9_-]*$/i.test(v)) return (status.textContent = '番号は半角の英数字と _ - で。');
         status.textContent = '作っています…';
         try {
-          const snap = await gh().snapshot(branch());
-          const path = `${folder()}/${v}.md`;
+          const snap = await gh(c).snapshot(branch(c));
+          await loadConf(c, snap);
+          const path = `${folder(c)}/${v}.md`;
           if (snap.files.has(path)) return (status.textContent = 'その番号の台本はもうあります。');
           const used = new Set();
           const doc = {
-            front: { id: v, title: title.value.trim() || v, format: fmt.value, spec: `specs/${v}.json`, stage: '構成', tempo: fmt.value === 'short' ? '1.12' : '1' },
+            front: { id: v, title: title.value.trim() || v, format: fmt.value, stage: '構成', tempo: fmt.value === 'short' ? '1.12' : '1' },
             blocks: [{ id: newId(used), kind: 'heading', level: 2, text: 'はじめに' }, { id: newId(used), kind: 'note', text: 'ここに、この動画で見せたいこと・流れを書く' }],
           };
-          await gh().commit({ branch: branch(), parent: snap.head, files: [{ path, content: serialize(doc) }], message: `台本アプリ：${v} を作る` });
-          S.snap = null;
+          await gh(c).commit({ branch: branch(c), parent: snap.head, files: [{ path, content: serialize(doc) }], message: `台本アプリ：${v} を作る` });
+          S.snaps.delete(c.repo);
           dlg.close();
           dlg.remove();
-          location.hash = `#/s/${encodeURIComponent(v)}`;
+          location.hash = scriptHash(c, v);
         } catch (e) {
           status.textContent = errorText(e);
         }
@@ -370,8 +563,8 @@ function newScriptDialog() {
 }
 
 // ---------------------------------------------------------------- 台本を開く
-function paths(id) {
-  const d = folder();
+function paths(c, id) {
+  const d = folder(c);
   return { md: `${d}/${id}.md`, notes: `${d}/${id}.notes.json`, timing: `${d}/${id}.timing.json` };
 }
 
@@ -381,39 +574,41 @@ function fingerprints(doc) {
   return m;
 }
 
-async function loadLatest(id) {
-  const snap = await gh().snapshot(branch());
-  S.snap = snap;
-  const p = paths(id);
-  const md = await readFile(snap, p.md);
-  if (md === null) throw new Error(`台本「${p.md}」が見つかりません（枝：${branch()}）。`);
+async function loadLatest(c, id) {
+  const snap = await gh(c).snapshot(branch(c));
+  S.snaps.set(c.repo, snap);
+  const cf = await loadConf(c, snap);
+  const p = paths(c, id);
+  const md = await readFile(snap, p.md, c);
+  if (md === null) throw new Error(`台本「${p.md}」が見つかりません（${c.repo}・枝：${branch(c)}）。`);
   const [notes, timingText, guide] = await Promise.all([
-    readFile(snap, p.notes), readFile(snap, p.timing), S.settings.guide ? readFile(snap, S.settings.guide) : null]);
+    readFile(snap, p.notes, c), readFile(snap, p.timing, c), readFile(snap, cf.guide, c)]);
   let timing = null;
   try { timing = timingText ? JSON.parse(timingText) : null; } catch { timing = null; }
   return { head: snap.head, md, notes: notes || '', timing, guide: guide || '' };
 }
 
-async function openScript(id) {
-  if (S.script && S.script.id === id && S.script.loaded) return renderScript();
-  const mine = { id, loading: true };
+async function openScript(c, id) {
+  S.ctx = c;
+  if (S.script && S.script.id === id && S.script.ctx === c && S.script.loaded) return renderScript();
+  const mine = { id, ctx: c, loading: true };
   S.script = mine;
   fill(APP,
     h('header', { class: 'topbar' }, btn('← 一覧', () => { location.hash = '#/'; }, 'ghost'), h('h1', {}, id)),
     h('main', { class: 'page' }, h('p', { class: 'status' }, '読み込んでいます…')));
   try {
-    const latest = await loadLatest(id);
+    const latest = await loadLatest(c, id);
     if (S.script !== mine) return; // 読み込みの間に別の画面へ移った
-    setupScript(id, latest, store.loadDraft(repoKey(), branch(), id));
+    setupScript(c, id, latest, store.loadDraft(repoKey(c), branch(c), id));
     renderScript();
   } catch (e) {
     if (S.script !== mine) return;
-    fill(APP.querySelector('main'), h('p', { class: 'error' }, errorText(e)), btn('もう一度', () => { S.script = null; openScript(id); }));
+    fill(APP.querySelector('main'), h('p', { class: 'error' }, errorText(e)), btn('もう一度', () => { S.script = null; openScript(c, id); }));
   }
 }
 
 /** 最新の台本に、この端末の保存前の直し（下書き）をかけ直して、画面の状態を作る。 */
-function setupScript(id, latest, rawDraft) {
+function setupScript(c, id, latest, rawDraft) {
   const draft = rawDraft ? { ops: rawDraft.ops || [], noteOps: rawDraft.noteOps || [], logs: rawDraft.logs || [], ngAdds: rawDraft.ngAdds || [] } : null;
   const base = { head: latest.head, md: latest.md, notes: latest.notes };
   let doc = parse(latest.md);
@@ -442,11 +637,11 @@ function setupScript(id, latest, rawDraft) {
       }
     }
   }
-  const seenStored = store.loadSeen(repoKey(), id);
+  const seenStored = store.loadSeen(repoKey(c), id);
   const seen = seenStored || fingerprints(parse(latest.md));
-  if (!seenStored) store.saveSeen(repoKey(), id, seen);
+  if (!seenStored) store.saveSeen(repoKey(c), id, seen);
   S.script = {
-    id, loaded: true, base, doc, notes, ops, noteOps,
+    id, ctx: c, loaded: true, base, doc, notes, ops, noteOps,
     logs: draft ? draft.logs : [], ngAdds: draft ? draft.ngAdds : [],
     timing: latest.timing, guide: latest.guide, ng: [...parseNg(latest.guide), ...(draft ? draft.ngAdds.map((x) => x.phrase) : [])],
     seen, editing: null, panel: window.innerWidth >= 1000 ? 'notes' : null, filterLine: null,
@@ -459,10 +654,10 @@ function persistDraft() {
   const sc = S.script;
   if (!sc || !sc.loaded) return;
   if (!sc.ops.length && !sc.noteOps.length && !sc.logs.length && !sc.ngAdds.length) {
-    store.clearDraft(repoKey(), branch(), sc.id);
+    store.clearDraft(repoKey(sc.ctx), branch(sc.ctx), sc.id);
     return;
   }
-  const ok = store.saveDraft(repoKey(), branch(), sc.id, { ops: sc.ops, noteOps: sc.noteOps, logs: sc.logs, ngAdds: sc.ngAdds, savedAt: nowIso() });
+  const ok = store.saveDraft(repoKey(sc.ctx), branch(sc.ctx), sc.id, { ops: sc.ops, noteOps: sc.noteOps, logs: sc.logs, ngAdds: sc.ngAdds, savedAt: nowIso() });
   if (!ok) toast('この端末に下書きを残せませんでした（容量がいっぱい）。早めに保存してください。', 6000);
 }
 
@@ -573,6 +768,7 @@ function renderScript() {
       btn('構成', () => openPanel(sc.panel === 'outline' ? null : 'outline'), sc.panel === 'outline' ? 'chip on' : 'chip'),
       btn(`メモ・提案 ${notesCount}`, () => openPanel(sc.panel === 'notes' ? null : 'notes'), sc.panel === 'notes' ? 'chip on' : 'chip'),
       A.changed ? btn(`変わった行 ${A.changed}：確認した`, () => markSeen(), 'chip warn') : null,
+      S.settings.repos.length > 1 ? h('span', { class: 'muted small repo-tag', title: sc.ctx.repo }, repoName(sc.ctx)) : null,
       h('details', { class: 'menu' }, h('summary', { class: 'btn chip' }, 'その他'),
         h('div', { class: 'menu-items' },
           btn('最新を読み込む', () => reloadScript()),
@@ -1121,7 +1317,7 @@ function jumpToTime(value) {
 function markSeen() {
   const sc = S.script;
   sc.seen = fingerprints(sc.doc);
-  store.saveSeen(repoKey(), sc.id, sc.seen);
+  store.saveSeen(repoKey(sc.ctx), sc.id, sc.seen);
   renderScript();
 }
 
@@ -1129,10 +1325,10 @@ async function reloadScript() {
   const sc = S.script;
   if (sc.editing) commitEditor();
   try {
-    const latest = await loadLatest(sc.id);
+    const latest = await loadLatest(sc.ctx, sc.id);
     if (S.script !== sc) return;
     const keep = { panel: sc.panel };
-    setupScript(sc.id, latest, store.loadDraft(repoKey(), branch(), sc.id));
+    setupScript(sc.ctx, sc.id, latest, store.loadDraft(repoKey(sc.ctx), branch(sc.ctx), sc.id));
     S.script.panel = keep.panel;
     renderScript();
     toast('最新を読み込みました。');
@@ -1147,25 +1343,25 @@ function discardDraft() {
   const sc = S.script;
   if (!pendingCount() && !sc.logs.length) return toast('保存していない直しはありません。');
   if (!confirm('保存していない直し・メモ・提案の答えを、すべて捨てますか？（元に戻せません）')) return;
-  store.clearDraft(repoKey(), branch(), sc.id);
+  store.clearDraft(repoKey(sc.ctx), branch(sc.ctx), sc.id);
   S.script = null;
-  openScript(sc.id);
+  openScript(sc.ctx, sc.id);
 }
 
 async function fixIds() {
   const sc = S.script;
   if (pendingCount()) return toast('先に保存してから番号を振ってください。');
   try {
-    const snap = await gh().snapshot(branch());
-    const p = paths(sc.id);
-    const md = await readFile(snap, p.md);
+    const snap = await gh(sc.ctx).snapshot(branch(sc.ctx));
+    const p = paths(sc.ctx, sc.id);
+    const md = await readFile(snap, p.md, sc.ctx);
     const doc = parse(md);
     const n = assignIds(doc);
-    if (n) await gh().commit({ branch: branch(), parent: snap.head, files: [{ path: p.md, content: serialize(doc) }], message: `台本アプリ：${sc.id} の行に番号を振る` });
+    if (n) await gh(sc.ctx).commit({ branch: branch(sc.ctx), parent: snap.head, files: [{ path: p.md, content: serialize(doc) }], message: `台本アプリ：${sc.id} の行に番号を振る` });
     toast(`${n} 行に番号を振りました。`);
     if (S.script !== sc) return;
     S.script = null;
-    openScript(sc.id);
+    openScript(sc.ctx, sc.id);
   } catch (e) {
     if (S.script !== sc) return;
     sc.error = errorText(e);
@@ -1182,15 +1378,15 @@ async function save() {
   sc.saving = true;
   sc.error = null;
   renderScript();
-  const p = paths(sc.id);
+  const p = paths(sc.ctx, sc.id);
   const at = nowIso();
   try {
     let result = null;
     for (let attempt = 0; attempt < 4 && !result; attempt++) {
-      const snap = await gh().snapshot(branch());
-      const latestMd = await readFile(snap, p.md);
+      const snap = await gh(sc.ctx).snapshot(branch(sc.ctx));
+      const latestMd = await readFile(snap, p.md, sc.ctx);
       if (latestMd === null) throw new Error('台本が GitHub で消されていました。直しはこの端末に残っています。');
-      const latestNotes = (await readFile(snap, p.notes)) || '';
+      const latestNotes = (await readFile(snap, p.notes, sc.ctx)) || '';
       let doc = sc.doc;
       let notes = sc.notes;
       let ops = sc.ops;
@@ -1211,16 +1407,17 @@ async function save() {
       const notesText = notes.items.length || snap.files.has(p.notes) ? serializeNotes(notes) : '';
       if (notesText && notesText !== latestNotes) files.push({ path: p.notes, content: notesText });
       const logs = [...editLog(ops, sc.id, at), ...sc.logs];
-      if (logs.length && S.settings.edits) {
-        const logPath = `${S.settings.edits.replace(/\/+$/, '')}/${monthKey()}.jsonl`;
-        const old = (await readFile(snap, logPath)) || '';
+      const cf = conf(sc.ctx);
+      if (logs.length) {
+        const logPath = `${cf.edits}/${monthKey()}.jsonl`;
+        const old = (await readFile(snap, logPath, sc.ctx)) || '';
         files.push({ path: logPath, content: (old && !old.endsWith('\n') ? old + '\n' : old) + logs.map((l) => JSON.stringify(l)).join('\n') + '\n' });
       }
-      if (sc.ngAdds.length && S.settings.guide) {
-        let guide = (await readFile(snap, S.settings.guide)) || '';
+      if (sc.ngAdds.length) {
+        let guide = (await readFile(snap, cf.guide, sc.ctx)) || '';
         const before = guide;
         for (const a of sc.ngAdds) guide = addNg(guide, a.phrase, a.reason);
-        if (guide !== before) files.push({ path: S.settings.guide, content: guide });
+        if (guide !== before) files.push({ path: cf.guide, content: guide });
       }
       if (!files.length) {
         result = { head: snap.head, md: latestMd, notes: latestNotes, doc, notesObj: notes, conflicts, nothing: true };
@@ -1238,7 +1435,7 @@ async function save() {
       if (st) parts.push(`段階→${st.to}`);
       const message = `台本アプリ：${sc.id}（${parts.join('・') || '保存'}）`;
       try {
-        const head = await gh().commit({ branch: branch(), parent: snap.head, files, message });
+        const head = await gh(sc.ctx).commit({ branch: branch(sc.ctx), parent: snap.head, files, message });
         result = { head, md, notes: notesText || latestNotes, doc, notesObj: notes, conflicts };
         for (const f of files) {
           if (f.content !== null) store.blobCache.set(await gitBlobSha(f.content), f.content);
@@ -1252,7 +1449,7 @@ async function save() {
     const touched = new Set(sc.ops.map((o) => o.id || (o.block && o.block.id)));
     const fp = fingerprints(parse(result.md));
     for (const id of touched) if (fp[id] !== undefined) sc.seen[id] = fp[id];
-    store.saveSeen(repoKey(), sc.id, sc.seen);
+    store.saveSeen(repoKey(sc.ctx), sc.id, sc.seen);
     sc.base = { head: result.head, md: result.md, notes: result.notes };
     sc.doc = parse(result.md);
     sc.notes = result.notesObj;
@@ -1262,9 +1459,8 @@ async function save() {
     sc.ngAdds = [];
     sc.conflicts = result.conflicts;
     sc.remoteChanged = false;
-    store.clearDraft(repoKey(), branch(), sc.id);
-    S.snap = null;
-    S.list = null;
+    store.clearDraft(repoKey(sc.ctx), branch(sc.ctx), sc.id);
+    S.snaps.delete(sc.ctx.repo);
     toast(result.nothing ? '変わった所はありませんでした。' : result.conflicts.length ? '保存しました（重なった所があります。上の知らせを見てください）。' : '保存しました。');
   } catch (e) {
     sc.error = errorText(e);
@@ -1279,11 +1475,11 @@ async function pollRemote() {
   const sc = S.script;
   if (!sc || !sc.loaded || sc.saving || sc.remoteChanged || document.hidden) return;
   try {
-    const head = await gh().headSha(branch());
+    const head = await gh(sc.ctx).headSha(branch(sc.ctx));
     if (head === sc.base.head) return;
-    const snap = await gh().snapshot(branch());
-    const p = paths(sc.id);
-    const [md, notes, timing] = await Promise.all([readFile(snap, p.md), readFile(snap, p.notes), readFile(snap, p.timing)]);
+    const snap = await gh(sc.ctx).snapshot(branch(sc.ctx));
+    const p = paths(sc.ctx, sc.id);
+    const [md, notes, timing] = await Promise.all([readFile(snap, p.md, sc.ctx), readFile(snap, p.notes, sc.ctx), readFile(snap, p.timing, sc.ctx)]);
     if (S.script !== sc) return;
     let newTiming = null;
     try { newTiming = timing ? JSON.parse(timing) : null; } catch { newTiming = null; }

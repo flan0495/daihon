@@ -46,12 +46,23 @@ function serve() {
   return new Promise((ok) => server.listen(0, '127.0.0.1', () => ok(server)));
 }
 
-async function open(browser, fake, url, options = {}) {
+/** 偽の GitHub を、リポジトリ（/repos/持ち主/名前）ごとに振り分ける。知らないリポジトリは、本物と同じく 404。 */
+function githubFor(fakes) {
+  return (method, url, body, headers) => {
+    if (headers.authorization !== 'Bearer test-token') return { status: 401, body: { message: 'Bad credentials' } };
+    const path = decodeURIComponent(new URL(url).pathname).toLowerCase();
+    const fake = fakes.find((f) => path === `/repos/${f.owner}/${f.repo}` || path.startsWith(`/repos/${f.owner}/${f.repo}/`));
+    return fake ? fake.handle(method, url, body, headers) : { status: 404, body: { message: 'Not Found' } };
+  };
+}
+
+async function open(browser, fakes, url, options = {}) {
   const ctx = await browser.newContext({ locale: 'ja-JP', timezoneId: 'Asia/Tokyo', ...options });
+  const github = githubFor(fakes);
   await ctx.route('https://api.github.com/**', async (route) => {
     const req = route.request();
     const data = req.postData();
-    const r = fake.handle(req.method(), req.url(), data ? JSON.parse(data) : null, req.headers());
+    const r = github(req.method(), req.url(), data ? JSON.parse(data) : null, req.headers());
     await route.fulfill({ status: r.status, contentType: 'application/json; charset=utf-8', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(r.body) });
   });
   const page = await ctx.newPage();
@@ -97,33 +108,81 @@ async function main() {
   const url = `http://127.0.0.1:${server.address().port}/`;
   const browser = await chromium.launch();
   const fake = new FakeGitHub({ files: repoFiles() });
+  // 2つ目の動画のリポジトリ：台本はまだない（ほかの AI が作った動画）。既定の枝は master
+  const fake2 = new FakeGitHub({ repo: 'shorts', branch: 'master', files: { 'README.md': '# ショート\n', 'pipeline/make.py': 'print("render")\n' } });
+  const fakes = [fake, fake2];
   const phone = { ...devices['iPhone 13'], defaultBrowserType: undefined };
   let errors = [];
+  const sec = (page, repo) => page.locator(`.repo-sec[data-repo="${repo}"]`);
+  const settingsOf = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('daihon.settings')));
 
   // ------------------------------------------------------------ 1. 設定と一覧（スマホ）
   console.log('1. 設定と一覧（スマホ）');
-  let { ctx, page } = await open(browser, fake, url, phone);
-  await page.locator('#f-repo').fill('https://github.com/me/videos');
+  let { ctx, page } = await open(browser, fakes, url, phone);
   await page.locator('#f-token').fill('bad-token');
-  await page.getByRole('button', { name: 'つないでみる' }).click();
+  await page.locator('#f-repo').fill('https://github.com/me/videos');
+  await page.getByRole('button', { name: '足す', exact: true }).click();
   await page.getByText('鍵（トークン）が使えません').waitFor();
   check(true, 'まちがった鍵では、わかる言葉で断る');
   await shot(page, 'phone-0-settings');
   await page.locator('#f-token').fill('test-token');
-  await page.getByRole('button', { name: 'つないでみる' }).click();
-  await page.locator('.script-card').first().waitFor();
-  const cards = await page.locator('.script-card .sc-title').allTextContents();
+  await page.getByRole('button', { name: '足す', exact: true }).click();
+  await page.locator('.repo-row', { hasText: 'me/videos' }).waitFor();
+  check(await page.locator('#f-repo').inputValue() === '', '足したら、入れる欄が空になる');
+  await page.locator('#f-repo').fill('me/nope');
+  await page.locator('#f-repo').press('Enter');
+  await page.getByText('「me/nope」：リポジトリかファイルが見つかりません').waitFor();
+  check(await page.locator('.repo-row').count() === 1, '鍵で選んでいないリポジトリは足さずに、理由を出す');
+  await page.locator('#f-repo').fill('ME/Videos');
+  await page.locator('#f-repo').press('Enter');
+  await page.getByText('そのリポジトリはもう入っています').waitFor();
+  check(true, '同じリポジトリは（大文字・小文字がちがっても）二重に足さない');
+  await page.locator('#f-repo').fill('git@github.com:me/shorts.git');
+  await page.locator('#f-repo').press('Enter');
+  await page.locator('.repo-row', { hasText: 'me/shorts' }).waitFor();
+  check((await page.locator('.repo-row', { hasText: 'me/shorts' }).textContent()).includes('枝：master'), 'リポジトリごとに既定の枝を入れる（shorts は master）');
+  await shot(page, 'phone-0-settings-repos');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await sec(page, 'me/videos').locator('.script-card').first().waitFor();
+  await sec(page, 'me/shorts').locator('.empty').waitFor();
+  const cards = await sec(page, 'me/videos').locator('.script-card .sc-title').allTextContents();
   check(cards.length === 2 && !cards.some((t) => /README/.test(t)), `一覧に台本が2本（README は出ない）：${cards.join('／')}`);
   check(cards[0].includes('海辺'), '構成の段階の台本が先に並ぶ');
-  const settings = await page.evaluate(() => JSON.parse(localStorage.getItem('daihon.settings')));
-  check(settings.repo === 'me/videos' && settings.branch === 'main', 'リポジトリの URL を「持ち主/名前」に直し、既定の枝を入れる');
+  check((await sec(page, 'me/shorts').locator('.empty').textContent()).includes('kit/SETUP.md'), '台本のないリポジトリには、AI への頼み方を出す');
+  const settings = await settingsOf(page);
+  check(settings.token === 'test-token' && settings.repos.length === 2 && !('repo' in settings), '設定は「鍵1つ＋リポジトリの一覧」の形で残る');
+  check(settings.repos[0].repo === 'me/videos' && settings.repos[0].branch === 'main' && settings.repos[1].repo === 'me/shorts' && settings.repos[1].branch === 'master',
+    'URL や「git@…」を「持ち主/名前」に直し、それぞれの既定の枝を入れる');
   check(!/null|undefined/.test(await page.locator('body').innerText()), '一覧に「null」などの字が出ない');
   await shot(page, 'phone-1-list');
+
+  // 台本のないリポジトリに、台本帳の道具を入れる（AI がネットにつながらなくても済むように、アプリから入れる）
+  console.log('1b. 台本帳の道具を入れる');
+  const kitFiles = ['daihon.json', 'daihon/daihon.py', 'daihon/RULES.md', 'daihon/SETUP.md', 'daihon/guide.md', 'daihon/edits/README.md'];
+  check(await sec(page, 'me/shorts').getByText('アプリで入れずに、AI に頼む').count() === 1, '入れる前は、AI に頼むやり方も出す（たたんで）');
+  await sec(page, 'me/shorts').getByRole('button', { name: '台本帳の道具を入れる' }).click();
+  await page.locator('dialog .kit-files').waitFor();
+  check((await page.locator('dialog .kit-files li').allTextContents()).join(',') === kitFiles.join(','), '入れる前に、足すファイルを見せる');
+  await shot(page, 'phone-1b-kit');
+  const shortsBefore = fake2.messages().length;
+  await page.locator('dialog').getByRole('button', { name: '入れる', exact: true }).click();
+  await sec(page, 'me/shorts').getByText('道具は入っています').waitFor();
+  const kitRead = (name) => readFile(join(ROOT, 'kit', name), 'utf8');
+  check(fake2.read('daihon/daihon.py', 'master') === await kitRead('daihon.py') && fake2.read('daihon/RULES.md', 'master') === await kitRead('RULES.md')
+    && fake2.read('daihon/edits/README.md', 'master') === await kitRead('templates/edits-README.md'), '道具（kit/）のファイルが、そのまま入る');
+  check(JSON.parse(fake2.read('daihon.json', 'master')).folder === 'daihon/scripts', 'daihon.json で、台本の場所を daihon/scripts/ にする');
+  check(fake2.messages().length === shortsBefore + 1 && fake2.messages()[0] === '台本帳：道具を入れる（daihon/）', `1回の commit で入れる：${fake2.messages()[0]}`);
+  check(fake2.read('pipeline/make.py', 'master') === 'print("render")\n' && fake2.read('README.md', 'master') === '# ショート\n', 'ほかのファイルには触らない');
+  check((await sec(page, 'me/shorts').locator('.ask-text').textContent()).includes('daihon/SETUP.md'), '入れたあとは、AI への頼み方を出す');
+  check((await sec(page, 'me/shorts').locator('.empty').textContent()).includes('daihon/scripts/'), '台本の場所は daihon.json のとおり');
+  await shot(page, 'phone-1c-kit-done');
 
   // ------------------------------------------------------------ 2. 台本を開く
   console.log('2. 台本を開く');
   await page.getByText('見本：山の上の三つの光').click();
   await page.locator('.blk[data-id="l001"]').waitFor();
+  check(new URL(page.url()).hash === '#/s/me/videos/demo01', `台本の場所に、リポジトリの名前が入る：${new URL(page.url()).hash}`);
+  check((await page.locator('.repo-tag').textContent()) === 'videos', 'リポジトリが2つ以上なら、どのリポジトリの台本か出す');
   check(await page.locator('mark.ng').count() === 4, 'NG の言い回しに印（4か所）');
   check((await page.locator('.blk[data-id="l001"] .cap .hl').textContent()) === '三つの光', '字幕の【 】を黄色で見せる');
   check(await page.locator('.blk[data-id="l008"] .nocap').count() === 1, '字幕なしの行は「字幕なし」');
@@ -270,30 +329,79 @@ async function main() {
   errors.push(...page.errors);
   await ctx.close();
 
-  // ------------------------------------------------------------ 10. 新しい台本・番号のない行・枝
-  console.log('10. 新しい台本・番号のない行・新しい枝');
-  ({ ctx, page } = await open(browser, fake, url, { viewport: { width: 1280, height: 860 } }));
+  // ------------------------------------------------------------ 10. 前の形の設定・番号のない行・2つ目のリポジトリ・枝
+  console.log('10. 前の形の設定・番号のない行・2つ目のリポジトリ・枝');
+  ({ ctx, page } = await open(browser, fakes, url, { viewport: { width: 1280, height: 860 } }));
+  // 前の形（リポジトリが1つだったころ）の設定と、前の形のリンク
   await page.evaluate(() => localStorage.setItem('daihon.settings', JSON.stringify({ token: 'test-token', repo: 'me/videos', branch: 'main', folder: 'scripts', guide: 'voice/guide.md', edits: 'voice/edits' })));
   fake.push({ 'scripts/hand.md': '---\nid: hand\ntitle: 手で書いた台本\nstage: 台本\n---\n\n## はじめに\nAI が番号を付け忘れた行。\n' }, '手で書いた');
+  await page.goto(url + '#/s/hand');
   await page.reload();
-  await page.locator('.script-card').first().waitFor();
-  await page.getByRole('button', { name: '＋ 新しい台本' }).click();
+  await page.getByText('番号（行末の ^xxxx）のない行があります').waitFor();
+  check(true, '前の形の設定とリンク（#/s/台本の番号）も、そのまま使える');
+  check(await page.locator('.repo-tag').count() === 0, 'リポジトリが1つなら、リポジトリの名前は出さない');
+  await page.getByRole('button', { name: '番号を振って保存する' }).click();
+  await page.getByText('番号（行末の ^xxxx）のない行があります').waitFor({ state: 'detached' });
+  check(/AI が番号を付け忘れた行。 \^[a-z0-9]{4}\n$/.test(fake.read('scripts/hand.md')), '番号のない行に番号を振って保存する');
+
+  // あとからリポジトリを足す（欄に入れて、そのまま「保存」でもよい）
+  await page.goto(url + '#/settings');
+  await page.locator('.repo-row', { hasText: 'me/videos' }).waitFor();
+  await page.locator('#f-repo').fill('https://github.com/me/shorts/tree/master/pipeline');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await sec(page, 'me/shorts').locator('.empty').waitFor();
+  const s10 = await settingsOf(page);
+  check(s10.repos.length === 2 && !('repo' in s10) && s10.repos[0].repo === 'me/videos' && s10.repos[1].repo === 'me/shorts', '前の形の設定を新しい形に移し、足したリポジトリと一緒に保存する');
+
+  // AI への頼み方をコピーする
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url.replace(/\/$/, '') });
+  await sec(page, 'me/shorts').getByRole('button', { name: 'コピー', exact: true }).click();
+  await page.getByText('コピーしました').waitFor();
+  check(await page.evaluate(() => navigator.clipboard.readText()) === '最新を取り込んでから（git pull）、daihon/SETUP.md の手順で、このリポジトリを台本帳に対応させて。', 'AI への頼み方をコピーできる');
+
+  // 2つ目のリポジトリに、新しい台本を作って書く
+  const videosHead = fake.messages()[0];
+  await sec(page, 'me/shorts').getByRole('button', { name: '＋ 新しい台本' }).click();
+  check((await page.locator('dialog h2').textContent()).includes('shorts'), 'どのリポジトリに作るか、ダイアログに出す');
   await page.locator('dialog input').first().fill('demo03');
   await page.locator('dialog input').nth(1).fill('見本：森の音');
   await page.locator('dialog').getByRole('button', { name: '作る' }).click();
   await page.locator('.blk.kind-heading').waitFor();
-  const md10 = fake.read('scripts/demo03.md');
-  check(md10 && md10.includes('stage: 構成') && /## はじめに \^[a-z0-9]{4}/.test(md10), '新しい台本が「構成」の段階で作られる');
+  const md10 = fake2.read('daihon/scripts/demo03.md', 'master');
+  check(md10 && md10.includes('stage: 構成') && /## はじめに \^[a-z0-9]{4}/.test(md10), '新しい台本が、選んだリポジトリの既定の枝に「構成」の段階で作られる');
+  check(fake.read('scripts/demo03.md') === null, 'ほかのリポジトリには作らない');
+  check(new URL(page.url()).hash === '#/s/me/shorts/demo03', `作った台本を開く：${new URL(page.url()).hash}`);
+  check((await page.locator('.repo-tag').textContent()) === 'shorts', 'どのリポジトリの台本か出す');
   check(await page.locator('.stage-hint').count() === 0, '構成の段階では「提案を出す」の知らせは出ない');
-  await page.goto(url + '#/s/hand');
-  await page.getByText('番号（行末の ^xxxx）のない行があります').waitFor();
-  await page.getByRole('button', { name: '番号を振って保存する' }).click();
-  await page.getByText('番号（行末の ^xxxx）のない行があります').waitFor({ state: 'detached' });
-  check(/AI が番号を付け忘れた行。 \^[a-z0-9]{4}\n$/.test(fake.read('scripts/hand.md')), '番号のない行に番号を振って保存する');
+  await page.getByRole('button', { name: '＋ 最後に行を足す' }).click();
+  await page.locator('.editing [name=say]').fill('森の奥で、音がしました。いかがでしたか。');
+  await page.locator('.editing').getByRole('button', { name: '閉じる', exact: true }).click();
+  check(await page.locator('mark.ng').count() === 1, 'NG の言い回しは、そのリポジトリの語り口のきまり（daihon/guide.md）から');
+  await save(page);
+  check(/森の奥で、音がしました。いかがでしたか。 \^[a-z0-9]{4}\n/.test(fake2.read('daihon/scripts/demo03.md', 'master')), '直しは、その台本のリポジトリの daihon.json の場所に保存される');
+  check((fake2.read(`daihon/edits/${month}.jsonl`, 'master') || '').includes('"kind":"insert"'), '直しの記録も、そのリポジトリの daihon.json の場所に残る');
+  check(fake2.read(`voice/edits/${month}.jsonl`, 'master') === null && fake2.read('scripts/demo03.md', 'master') === null, '決まった場所（scripts/・voice/）には書かない');
+  check(fake.messages()[0] === videosHead, 'ほかのリポジトリは変わらない');
+
+  // 枝：AI が別の枝に記録したら、そのリポジトリの所で知らせる
   fake.addBranch('claude/new-idea');
   await page.goto(url + '#/');
   await page.getByText('新しい枝があります').waitFor();
-  check(true, 'AI が作った新しい枝を知らせる');
+  check(await sec(page, 'me/videos').getByText('新しい枝があります').count() === 1 && await sec(page, 'me/shorts').getByText('新しい枝があります').count() === 0,
+    'AI が作った新しい枝を、そのリポジトリの所で知らせる');
+  await shot(page, 'pc-0-list');
+  await page.getByRole('button', { name: 'claude/new-idea を開く' }).click();
+  await sec(page, 'me/videos').getByRole('button', { name: '枝：claude/new-idea' }).waitFor();
+  let s10b = await settingsOf(page);
+  check(s10b.repos[0].branch === 'claude/new-idea' && s10b.repos[1].branch === 'master', '枝を切り替えるのは、そのリポジトリだけ');
+  await sec(page, 'me/videos').getByRole('button', { name: '枝：claude/new-idea' }).click();
+  await page.locator('dialog .branch-list').getByRole('button', { name: 'main', exact: true }).click();
+  await sec(page, 'me/videos').getByRole('button', { name: '枝：main' }).waitFor();
+  s10b = await settingsOf(page);
+  check(s10b.repos[0].branch === 'main', '枝の一覧から選んで、もとの枝にもどせる');
+  await page.goto(url + '#/s/me/other/x');
+  await page.getByText('「me/other」は設定にないリポジトリです').waitFor();
+  check(true, '設定にないリポジトリの台本へのリンクは、わけを出して一覧を見せる');
 
   // ------------------------------------------------------------ 11. 大きい画面（PC）：横に メモ・提案
   console.log('11. PC の画面');
@@ -301,7 +409,7 @@ async function main() {
   n11.push({ id: 'pr11', type: 'proposal', op: 'replace', line: 'l006', before: 'これは、まさに説明のつかない現象と言えるでしょう。\n字幕：説明のつかない現象', after: 'いまも、説明はついていません。\n字幕：説明のつかない現象', reason: '「まさに」「と言えるでしょう」をやめて、事実だけを言う', status: 'pending', by: 'claude', at: '2026-01-02T09:00:00+09:00' });
   n11.push({ id: 'cm11', type: 'comment', line: 'l002', body: '数字はどの資料から？', tag: '事実', status: 'open', by: 'me', at: '2026-01-02T08:00:00+09:00' });
   fake.push({ 'scripts/demo01.notes.json': JSON.stringify({ version: 1, items: n11 }, null, 1) + '\n' }, 'AI の提案');
-  await page.goto(url + '#/s/demo01');
+  await page.goto(url + '#/s/me/videos/demo01');
   await page.locator('.panel .ncard').first().waitFor();
   const box = await page.locator('.panel').boundingBox();
   check(box && box.x > 700, 'PC では メモ・提案 が横に並ぶ');
@@ -318,14 +426,22 @@ async function main() {
   await page.locator('.blk[data-id="l001"]').waitFor();
   const heads2 = await page.locator('.blk.kind-heading').allTextContents();
   check(heads2.join('/') === 'はじめに/一つ目の記録/二つ目の記録', '下書きを捨てると、GitHub の版にもどる');
+  // リポジトリを外す
+  await page.goto(url + '#/settings');
+  await page.locator('.repo-row', { hasText: 'me/shorts' }).getByRole('button', { name: '外す' }).click();
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await sec(page, 'me/videos').locator('.script-card').first().waitFor();
+  check(await page.locator('.repo-sec').count() === 1 && (await settingsOf(page)).repos.length === 1, '外したリポジトリは一覧から消える');
+  check(fake2.read('daihon/scripts/demo03.md', 'master') !== null, '外しても、GitHub の台本は消えない');
   errors.push(...page.errors);
   await ctx.close();
 
   // ------------------------------------------------------------ 12. iPad
   console.log('12. iPad の画面');
-  ({ ctx, page } = await open(browser, fake, url, { ...devices['iPad (gen 7) landscape'], defaultBrowserType: undefined }));
-  await page.evaluate(() => localStorage.setItem('daihon.settings', JSON.stringify({ token: 'test-token', repo: 'me/videos', branch: 'main', folder: 'scripts', guide: 'voice/guide.md', edits: 'voice/edits' })));
-  await page.goto(url + '#/s/demo01');
+  ({ ctx, page } = await open(browser, fakes, url, { ...devices['iPad (gen 7) landscape'], defaultBrowserType: undefined }));
+  // こまかい設定を省いた形（足りない所は決まった値で補う）
+  await page.evaluate(() => localStorage.setItem('daihon.settings', JSON.stringify({ token: 'test-token', repos: [{ repo: 'me/videos', branch: 'main' }] })));
+  await page.goto(url + '#/s/me/videos/demo01');
   await page.reload();
   await page.locator('.panel .ncard').first().waitFor();
   check(true, 'iPad の横向きでも開ける');
