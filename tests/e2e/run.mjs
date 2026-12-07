@@ -408,6 +408,16 @@ async function main() {
   await page.goto(url + '#/s/me/other/x');
   await page.getByText('「me/other」は設定にないリポジトリです').waitFor();
   check(true, '設定にないリポジトリの台本へのリンクは、わけを出して一覧を見せる');
+  const installBtns = page.locator('.install-btn');
+  check(await installBtns.count() === 1 && !(await installBtns.first().isVisible()), '入れられると知らせがないうちは「アプリとして入れる」を出さない');
+  await page.evaluate(() => {
+    const e = new Event('beforeinstallprompt', { cancelable: true });
+    e.prompt = () => { window.__prompted = (window.__prompted || 0) + 1; return Promise.resolve(); };
+    dispatchEvent(e);
+  });
+  await page.getByRole('button', { name: 'アプリとして入れる' }).click();
+  check(await page.evaluate(() => window.__prompted) === 1, '「アプリとして入れる」でブラウザの入れる画面を出す');
+  check(!(await installBtns.first().isVisible()), '一度押したらボタンを隠す（同じ知らせは1回しか使えない）');
 
   // ------------------------------------------------------------ 11. 大きい画面（PC）：横に メモ・提案
   console.log('11. PC の画面');

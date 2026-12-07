@@ -61,6 +61,33 @@ function btn(label, onclick, cls = '', attrs = {}) {
   return h('button', { type: 'button', class: 'btn ' + cls, onclick, ...attrs }, label);
 }
 
+// PC・Android の Chrome・Edge で「アプリとして入れる」。ブラウザが入れられると知らせたときだけボタンを出す
+let installPrompt = null;
+function showInstall(on) {
+  document.querySelectorAll('.install-btn').forEach((b) => { b.hidden = !on; });
+}
+addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  showInstall(true);
+});
+addEventListener('appinstalled', () => {
+  installPrompt = null;
+  showInstall(false);
+  toast('入れました。スタートメニュー・Dock・ホーム画面の「台本帳」から開けます。');
+});
+function installBtn() {
+  const b = btn('アプリとして入れる', async () => {
+    const p = installPrompt;
+    if (!p) return;
+    installPrompt = null; // 1回しか使えない
+    showInstall(false);
+    try { await p.prompt(); } catch { /* 出せなかった */ }
+  }, 'ghost install-btn');
+  b.hidden = !installPrompt;
+  return b;
+}
+
 let toastTimer = null;
 function toast(msg, ms = 3200) {
   let t = document.getElementById('toast');
@@ -318,6 +345,15 @@ function showSettings() {
         h('div', { class: 'row' }, btn('保存', saveAll, 'primary')),
         status),
       h('section', { class: 'card' },
+        h('h2', {}, 'アプリのように開く'),
+        h('p', { class: 'hint' }, '一度入れると、ブラウザを開いて URL を打たなくても、アイコンから台本帳だけの画面で開きます。'),
+        h('ul', {},
+          h('li', {}, 'iPhone・iPad：Safari の共有ボタン（□に↑）→「ホーム画面に追加」'),
+          h('li', {}, 'Windows・Mac の Chrome・Edge：一覧の「アプリとして入れる」。出ていなければ、アドレス欄の右のインストールの印か、右上の「⋮」（Edge は「…」）のメニューから「インストール」。スタートメニュー・Dock・タスクバーに「台本帳」が出ます'),
+          h('li', {}, 'Mac の Safari：メニューの「ファイル」→「Dock に追加」')),
+        h('p', { class: 'hint' }, 'PC の Chrome・Edge で入れたときは、鍵とリポジトリはそのまま使えます。iPhone・iPad と Mac の Safari では、入れたアプリでもう一度入れることがあります。'),
+        installBtn()),
+      h('section', { class: 'card' },
         h('h2', {}, '鍵の作り方'),
         h('ol', {},
           h('li', {}, 'この端末のブラウザで GitHub にログインし、右上の自分のアイコン →「Settings」→ いちばん下の「Developer settings」'),
@@ -348,6 +384,7 @@ async function showList(notice) {
     h('header', { class: 'topbar' },
       h('h1', {}, '台本帳'),
       h('div', { class: 'spacer' }),
+      installBtn(),
       btn('最新を読む', () => { S.snaps.clear(); showList(); }, 'ghost'),
       btn('設定', () => { location.hash = '#/settings'; }, 'ghost')),
     h('main', { class: 'page' },
